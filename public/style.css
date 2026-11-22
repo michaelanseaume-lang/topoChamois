@@ -107,3 +107,7 @@ details.box summary{cursor:pointer;font-weight:600}
 .wm-lbl.on{fill:#fff;opacity:1}
 :root{--wb:#98A2AE}
 :root[data-theme="dark"]{--wb:#3A4757}
+
+.v.hl{animation:hl 3.5s ease-out;box-shadow:inset 4px 0 0 var(--ac)}
+@keyframes hl{0%,60%{background:color-mix(in srgb,var(--ac) 28%,transparent)}100%{background:transparent}}
+@media(prefers-reduced-motion:reduce){.v.hl{animation:none;background:color-mix(in srgb,var(--ac) 18%,transparent)}}

@@ -305,10 +305,27 @@ app.get('/api/topo', auth, (req, res) => {
 });
 
 app.post('/api/relais', auth, opener, (req, res) => {
-  const num = (db.prepare('SELECT MAX(num) m FROM relais').get().m || 0) + 1;
+  const used = new Set(db.prepare('SELECT num FROM relais').all().map(r => r.num));
+  let num = 1; while (used.has(num)) num++; // le plus petit numéro libre : recréer le relais 25 supprimé redonne bien le 25
   const id = db.prepare('INSERT INTO relais(num) VALUES(?)').run(num).lastInsertRowid;
   res.json({ id, num });
 });
+app.put('/api/relais/:id', auth, opener, wrap((req, res) => { // changer le numéro d'un relais (échange possible si le numéro est déjà pris)
+  const r = db.prepare('SELECT * FROM relais WHERE id = ?').get(req.params.id);
+  need(r, 'Relais introuvable', 404);
+  const num = Number(req.body.num);
+  need(Number.isInteger(num) && num >= 1 && num <= 999, 'Numéro invalide (entier de 1 à 999)');
+  if (num === r.num) return res.json({ ok: true });
+  const other = db.prepare('SELECT * FROM relais WHERE num = ?').get(num);
+  if (!other) { db.prepare('UPDATE relais SET num = ? WHERE id = ?').run(num, r.id); return res.json({ ok: true }); }
+  need(req.body.swap, `Le relais ${num} existe déjà`, 409);
+  db.transaction(() => { // la contrainte d'unicité impose de passer par un numéro provisoire
+    db.prepare('UPDATE relais SET num = -1 WHERE id = ?').run(other.id);
+    db.prepare('UPDATE relais SET num = ? WHERE id = ?').run(num, r.id);
+    db.prepare('UPDATE relais SET num = ? WHERE id = ?').run(r.num, other.id);
+  })();
+  res.json({ ok: true, swapped: true });
+}));
 app.delete('/api/relais/:id', auth, opener, (req, res) => { // supprime aussi la photo du relais et les vidéos de ses voies
   const r = db.prepare('SELECT photo FROM relais WHERE id = ?').get(req.params.id);
   const files = [r && r.photo, ...db.prepare('SELECT f.file FROM videos f JOIN voies v ON v.id = f.voie_id WHERE v.relais_id = ?').all(req.params.id).map(x => x.file)];
@@ -594,7 +611,8 @@ app.get('/api/profile', auth, (req, res) => {
   const best = bestOf(doneGrades().filter(r => r.uid === uid));
   const sessions = db.prepare('SELECT * FROM sessions WHERE user_id = ? ORDER BY started_at DESC LIMIT 1000').all(uid);
   const byS = {};
-  if (sessions.length) db.prepare(`SELECT session_id, grade, color, status FROM ascents WHERE session_id IN (${sessions.map(s => s.id).join(',')}) ORDER BY id`)
+  if (sessions.length) db.prepare(`SELECT a.session_id, a.voie_id, a.grade, a.color, a.status, r.num rel FROM ascents a LEFT JOIN voies v ON v.id = a.voie_id LEFT JOIN relais r ON r.id = v.relais_id
+    WHERE a.session_id IN (${sessions.map(s => s.id).join(',')}) ORDER BY a.id`)
     .all().forEach(a => (byS[a.session_id] ||= []).push(a));
   const out = sessions.map(s => ({ id: s.id, started: s.started_at, ended: s.ended_at, asc: byS[s.id] || [] }));
   res.json({
