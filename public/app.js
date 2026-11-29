@@ -5,6 +5,9 @@ const GR = ['4', '5', '6', '7', '8'].flatMap(n => ['a', 'a+', 'b', 'b+', 'c', 'c
 const ST = [['avue', 'À vue'], ['flash', 'Flash'], ['apres', 'Après travail'], ['travail', 'Travail en cours']]; // meilleur statut enregistré
 const SST = [...ST, ['chute', 'Sortie avec chute']]; // statuts d'une session (la chute devient « travail en cours » en fin de session)
 const RANK = { avue: 4, flash: 3, apres: 2, travail: 1, chute: 1 }; // à vue > flash > après travail > travail en cours
+const STY = [['tete', 'En tête'], ['moulinette', 'En moulinette']]; // style de grimpe
+const styShort = { tete: 'tête', moulinette: 'moulinette' };
+const SRANK = { tete: 2, moulinette: 1 }; // à statut égal, l'en-tête passe avant la moulinette
 const DONE = ['avue', 'flash', 'apres'];
 const ROLES = [['user', 'Grimpeur'], ['opener', 'Ouvreur'], ['admin', 'Admin']];
 const S = { relEdit: null, focus: null, sector: 'all', map: null, monthOpen: {}, offline: false, pending: 0, pendV: new Set(), missing: false, user: null, tab: 'topo', open: null, draft: null, admin: false, auth: 'in', err: '', topo: null, profile: null, club: null, members: null, comments: [], videos: [], zoom: null, ach: null, newAch: null, clubTab: 'champ', fl: [], champ: null, hall: null, newChamp: null };
@@ -13,6 +16,7 @@ const e = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&l
 const ci = g => GR.indexOf(g);
 const lbl = s => (SST.find(x => x[0] === s) || [])[1];
 // Statut affiché : celui de la session en cours (remis à zéro à chaque session), sinon le meilleur statut enregistré
+const styOf = id => (S.topo ? (S.topo.session ? S.topo.sessStyle : S.topo.myStyle) || {} : {})[id];
 const stOf = id => (S.topo ? (S.topo.session ? S.topo.sess : S.topo.my)[id] : undefined);
 const fg = c => ['jaune', 'blanc', 'orange'].includes(c) ? '#1A1A1A' : '#fff';
 const val = id => (document.getElementById(id) || {}).value;
@@ -75,10 +79,12 @@ function applyLocal(a) {
   if (!t) return;
   if (a.voieId && !v) return;
   if (!t.sess) t.sess = {};
+  if (!t.sessStyle) t.sessStyle = {};
+  if (!t.myStyle) t.myStyle = {};
   switch (a.type) {
     case 'status':
       if (t.session) { // pendant une session : statut de la session uniquement
-        if (a.status) t.sess[v.id] = a.status; else delete t.sess[v.id];
+        if (a.status) t.sess[v.id] = a.status; else { delete t.sess[v.id]; delete t.sessStyle[v.id]; }
         if (p && p.session) {
           const rows = p.session.asc, i = rows.map(x => x._v).lastIndexOf(v.id);
           if (!a.status) p.session.asc = rows.filter(x => x._v !== v.id);
@@ -86,10 +92,17 @@ function applyLocal(a) {
           else rows.push({ grade: v.grade, color: v.color, status: a.status, _v: v.id, voie_id: v.id, rel: relNum(v.id) });
         }
       } else if (a.status) { if (a.status !== 'chute') t.my[v.id] = a.status; } // hors session : correction du meilleur statut
-      else delete t.my[v.id];
+      else { delete t.my[v.id]; delete t.myStyle[v.id]; }
+      break;
+    case 'style':
+      if (t.session) {
+        if (!t.sess[v.id]) break;
+        if (a.style) t.sessStyle[v.id] = a.style; else delete t.sessStyle[v.id];
+        if (p && p.session) p.session.asc.forEach(x => { if (x._v === v.id) x.style = a.style || null; });
+      } else if (t.my[v.id]) { if (a.style) t.myStyle[v.id] = a.style; else delete t.myStyle[v.id]; }
       break;
     case 'tries': t.tries[v.id] = Math.max(0, Math.min(99, Number(a.tries) || 0)); break;
-    case 'repeat': if (t.session && DONE.includes(t.sess[v.id]) && p && p.session) p.session.asc.push({ grade: v.grade, color: v.color, status: t.sess[v.id], _v: v.id, voie_id: v.id, rel: relNum(v.id) }); break;
+    case 'repeat': if (t.session && DONE.includes(t.sess[v.id]) && p && p.session) p.session.asc.push({ grade: v.grade, color: v.color, status: t.sess[v.id], style: t.sessStyle[v.id] || null, _v: v.id, voie_id: v.id, rel: relNum(v.id) }); break;
     case 'validate':
       if (v.vme) { v.vme = false; v.validations = Math.max(0, v.validations - 1); }
       else {
@@ -109,11 +122,12 @@ function applyLocal(a) {
     case 'comment': if (S.open == a.voieId && S.comments) S.comments.push({ id: 'local-' + a.id, pseudo: S.user.pseudo, text: a.text, created_at: a.at, mine: true }); break;
     case 'session_start': t.session = { id: 'local' }; t.sess = {}; if (p) p.session = { id: 'local', started: a.at, asc: [] }; break;
     case 'session_end':
-      if (t.session) for (const [vid, st] of Object.entries(t.sess)) { // fusion : le meilleur statut ne baisse jamais
-        const m = st === 'chute' ? 'travail' : st, cur = t.my[vid];
-        if (!cur || RANK[m] > RANK[cur]) t.my[vid] = m;
+      if (t.session) for (const [vid, st] of Object.entries(t.sess)) { // fusion : le meilleur statut ne baisse jamais (à statut égal, l'en-tête passe avant la moulinette)
+        const m = st === 'chute' ? 'travail' : st, cur = t.my[vid], sty = t.sessStyle[vid];
+        if (!cur || RANK[m] > RANK[cur]) { t.my[vid] = m; if (sty) t.myStyle[vid] = sty; else delete t.myStyle[vid]; }
+        else if (RANK[m] === RANK[cur] && (SRANK[sty] || 0) > (SRANK[t.myStyle[vid]] || 0)) t.myStyle[vid] = sty;
       }
-      t.session = null; t.sess = {};
+      t.session = null; t.sess = {}; t.sessStyle = {};
       if (p && p.session) { if (p.session.asc.length) p.sessions.unshift({ id: 'local-' + a.id, started: p.session.started, ended: a.at, asc: p.session.asc }); p.session = null; }
       break;
   }
@@ -219,7 +233,7 @@ function wheel(sel) {
 
 function voieRow(v) {
   const m = stOf(v.id);
-  return `<button class="v${S.focus === v.id ? ' hl' : ''}" data-act="open" data-v="${v.id}"><span class="dot" style="background:${COL[v.color]}"></span><b>${v.grade}</b><span class="n">${e(v.name || v.color[0].toUpperCase() + v.color.slice(1))}${v.setter ? ' · ' + e(v.setter) : ''}${v.videos ? ' · 🎥 ' + v.videos : ''}</span><span class="pts" title="Points de la voie">${S.pendV.has(v.id) ? '⏳' : v.scored ? '✓' : '⭐ ' + v.pts}</span>${m ? `<span class="st ${m}">${lbl(m)}</span>` : `<span class="mut">${v.pct}%</span>`}</button>`;
+  return `<button class="v${S.focus === v.id ? ' hl' : ''}" data-act="open" data-v="${v.id}"><span class="dot" style="background:${COL[v.color]}"></span><b>${v.grade}</b><span class="n">${e(v.name || v.color[0].toUpperCase() + v.color.slice(1))}${v.setter ? ' · ' + e(v.setter) : ''}${v.videos ? ' · 🎥 ' + v.videos : ''}</span><span class="pts" title="Points de la voie">${S.pendV.has(v.id) ? '⏳' : v.scored ? '✓' : '⭐ ' + v.pts}</span>${m ? `<span class="st ${m}">${lbl(m)}${styOf(v.id) ? ' · ' + styShort[styOf(v.id)] : ''}</span>` : `<span class="mut">${v.pct}%</span>`}</button>`;
 }
 
 function photoBlock(r) {
@@ -231,7 +245,7 @@ function sessionBar() {
   const t = S.topo;
   return t.session
     ? `<div class="sessbar on"><span>🧗 <b>Session en cours</b> · ${Object.keys(t.sess).length} voie(s) notée(s) · statuts remis à zéro</span><button class="chip" data-act="endsess">Terminer</button></div>`
-    : `<div class="sessbar"><span class="mut">Aucune session en cours : les statuts affichent votre meilleur résultat.</span><button class="chip" data-act="startsess">▶ Démarrer une session</button></div>`;
+    : `<div class="sessbar"><span class="mut">Démarrer une nouvelle session</span><button class="chip" data-act="startsess">▶ Démarrer une session</button></div>`;
 }
 
 // ---- Carte du mur (vue du dessus) : chaque secteur regroupe 3 relais (secteur 1 = relais 1 à 3, secteur 2 = relais 4 à 6…) ----
@@ -287,12 +301,12 @@ function sheet() {
   const d = S.draft;
   const v = d ? { ...d } : findV(S.open);
   if (!v) return '';
-  const m = stOf(v.id), inSess = !!S.topo.session, best = S.topo.my[v.id];
+  const m = stOf(v.id), inSess = !!S.topo.session, best = S.topo.my[v.id], sty = styOf(v.id), bestSty = (S.topo.myStyle || {})[v.id];
   const rel = v.rel;
   const body = d
     ? `<div class="sb"><h3>${d.id ? 'Modifier la voie' : 'Nouvelle voie'}</h3>${wheel(d.color)}<select id="egrade">${GR.map(c => `<option ${c === d.grade ? 'selected' : ''}>${c}</option>`).join('')}</select><div class="row" style="margin-top:8px"><input type="text" id="ename" placeholder="Nom de la voie (facultatif)" maxlength="40" value="${e(d.name)}"><input type="text" id="esetter" placeholder="Ouvreur" maxlength="30" value="${e(d.setter)}"></div><div class="row" style="margin-top:10px"><button class="btn" data-act="saveedit">Enregistrer</button><button class="btn sec" data-act="canceledit">Annuler</button>${d.id ? `<button class="btn del" data-act="delvoie" style="margin-left:auto">Supprimer</button>` : ''}</div></div>`
     : `<div class="sb"><div class="row" style="align-items:center"><span class="mut" style="flex:1">Ouverte par <b style="color:var(--ink)">${e(v.setter || '—')}</b></span>${canEdit() ? `<button class="btn sec" data-act="edit">Modifier</button>` : ''}</div></div>
-  <div class="sb"><h3>${inSess ? 'Statut de cette session' : 'Mon meilleur statut'}</h3>${inSess && best ? `<p class="mut" style="margin:0 0 8px">Meilleur statut enregistré : <b style="color:var(--ink)">${lbl(best)}</b>. Il ne baisse jamais, même après une chute.</p>` : ''}<div class="sts">${(inSess ? SST : ST).map(s => `<button class="chip ${m === s[0] ? 'on' : ''}" data-act="stat" data-v="${s[0]}">${s[1]}</button>`).join('')}</div>${!inSess ? '<p class="mut" style="margin:8px 0 0">Pour noter vos tentatives du jour sans toucher à votre meilleur statut : <button class="chip" data-act="startsess">▶ démarrer une session</button></p>' : ''}${S.pendV.has(v.id) ? '<p class="mut" style="margin:8px 0 0">⏳ Enregistré sur le téléphone, en attente de synchronisation.</p>' : ''}${['travail', 'apres', 'chute'].includes(m) ? `<div class="row" style="align-items:center;margin-top:8px"><span class="mut" style="flex:1">Essais : <b style="color:var(--ink)">${S.topo.tries[v.id] || 0}</b></span><button class="chip" data-act="tries" data-v="-1" aria-label="Un essai de moins">−</button><button class="chip" data-act="tries" data-v="1">+1 essai</button></div>` : ''}${S.topo.session ? `<p class="mut" style="margin:8px 0 0">Session en cours : ce statut ne vaut que pour aujourd’hui.${DONE.includes(m) ? ` <button class="chip" data-act="repeat">+ Refaite pendant la session</button>` : ''}</p>` : ''}</div>
+  <div class="sb"><h3>${inSess ? 'Statut de cette session' : 'Mon meilleur statut'}</h3>${inSess && best ? `<p class="mut" style="margin:0 0 8px">Meilleur statut enregistré : <b style="color:var(--ink)">${lbl(best)}${bestSty ? ' (' + styShort[bestSty] + ')' : ''}</b>. Il ne baisse jamais, même après une chute.</p>` : ''}<div class="sts">${(inSess ? SST : ST).map(s => `<button class="chip ${m === s[0] ? 'on' : ''}" data-act="stat" data-v="${s[0]}">${s[1]}</button>`).join('')}</div>${m ? `<div class="sts" style="margin-top:8px;align-items:center" role="group" aria-label="Style de grimpe"><span class="mut">Style :</span>${STY.map(([k, l]) => `<button class="chip ${sty === k ? 'on' : ''}" data-act="style" data-v="${k}" aria-pressed="${sty === k}">${l}</button>`).join('')}</div>` : ''}${!inSess ? '<p class="mut" style="margin:8px 0 0">Démarrer une nouvelle session. <button class="chip" data-act="startsess">▶ démarrer une session</button></p>' : ''}${S.pendV.has(v.id) ? '<p class="mut" style="margin:8px 0 0">⏳ Enregistré sur le téléphone, en attente de synchronisation.</p>' : ''}${['travail', 'apres', 'chute'].includes(m) ? `<div class="row" style="align-items:center;margin-top:8px"><span class="mut" style="flex:1">Essais : <b style="color:var(--ink)">${S.topo.tries[v.id] || 0}</b></span><button class="chip" data-act="tries" data-v="-1" aria-label="Un essai de moins">−</button><button class="chip" data-act="tries" data-v="1">+1 essai</button></div>` : ''}${S.topo.session ? `<p class="mut" style="margin:8px 0 0">Session en cours : ce statut ne vaut que pour aujourd’hui.${DONE.includes(m) ? ` <button class="chip" data-act="repeat">+ Refaite pendant la session</button>` : ''}</p>` : ''}</div>
   <div class="sb"><h3>Réussite du club</h3><div class="meter"><i style="width:${v.pct}%"></i></div><span class="mut">${v.pct} % des grimpeurs ont réalisé cette voie</span></div>
   <div class="sb"><h3>Points du championnat</h3>${v.scored ? '<p class="mut" style="margin:0">Déjà marquée aujourd’hui ✓ — elle rapportera de nouveau des points dans une prochaine session (une fois par jour).</p>' : `<p style="margin:0"><b>${v.pts} pts</b> <span class="mut">· base ${v.base} × ${String(v.coef).replace('.', ',')} (${v.climbers} réussite${v.climbers > 1 ? 's' : ''}) · +20 % si réussie du premier coup · points à chaque nouvelle session</span></p>`}</div>
   <div class="sb"><h3>Cotation</h3><button class="chip ${v.vme ? 'on' : ''}" data-act="valid">✓ Cotation validée · ${v.validations}</button></div>
@@ -305,7 +319,7 @@ function sheet() {
 
 function sessionChips(list) { // chaque voie indique son relais et renvoie vers la voie dans le topo (plusieurs voies peuvent avoir la même couleur et la même cotation)
   return list.map(x => {
-    const inner = `<span class="dot" style="width:12px;height:12px;background:${COL[x.color]}"></span>${x.grade}${x.rel ? ` <span class="mut">· R${x.rel}</span>` : ''}`;
+    const inner = `<span class="dot" style="width:12px;height:12px;background:${COL[x.color]}"></span>${x.grade}${x.rel ? ` <span class="mut">· R${x.rel}</span>` : ''}${x.style ? ` <span class="mut">· ${styShort[x.style]}</span>` : ''}`;
     return x.voie_id && x.rel ? `<button class="chip" style="display:inline-flex;gap:6px;align-items:center" data-act="gotovoie" data-v="${x.voie_id}" title="Voir cette voie dans le topo (relais ${x.rel})">${inner}</button>`
       : `<span class="chip" style="display:inline-flex;gap:6px;align-items:center;opacity:.6" title="Cette voie a été supprimée du topo">${inner}</span>`;
   }).join('');
@@ -330,21 +344,28 @@ function sessionsChart(list) { // nombre de sessions par mois, sur les 12 dernie
   const total = Object.values(n).reduce((a, b) => a + b, 0);
   return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Sessions par mois sur 12 mois : ${total} au total"><line x1="0" y1="${base}" x2="${W}" y2="${base}"/>${bars}</svg>`;
 }
+function styleSummary(rows) { // « En tête : 3 · En moulinette : 2 · Non précisé : 1 »
+  const n = k => rows.filter(x => (x.style || null) === k).length, parts = [['En tête', n('tete')], ['En moulinette', n('moulinette')], ['Non précisé', n(null)]].filter(x => x[1]);
+  return rows.length && (n('tete') || n('moulinette')) ? `<div class="mut" style="margin-top:2px">${parts.map(x => `${x[0]} : ${x[1]}`).join(' · ')}</div>` : '';
+}
 function sessionCard(s) {
   const done = s.asc.filter(x => DONE.includes(x.status)).length;
-  return `<div class="box"><div class="row" style="align-items:center"><b style="flex:1">${dateFr(s.started)}</b><button class="chip" data-act="delsess" data-v="${s.id}">Supprimer</button></div><div class="mut">${done} réussite${done > 1 ? 's' : ''} · ${s.asc.length} voie${s.asc.length > 1 ? 's' : ''} notée${s.asc.length > 1 ? 's' : ''}</div>${catHtml(s.asc)}</div>`;
+  return `<div class="box"><div class="row" style="align-items:center"><b style="flex:1">${dateFr(s.started)}</b><button class="chip" data-act="delsess" data-v="${s.id}">Supprimer</button></div><div class="mut">${done} réussite${done > 1 ? 's' : ''} · ${s.asc.length} voie${s.asc.length > 1 ? 's' : ''} notée${s.asc.length > 1 ? 's' : ''}</div>${styleSummary(s.asc)}${catHtml(s.asc)}</div>`;
 }
 function sessionView() {
   const p = S.profile, a = p.session, list = p.sessions;
   const groups = {}; list.forEach(s => (groups[monthKey(s.started)] ||= []).push(s));
   const keys = Object.keys(groups).sort().reverse();
   const open = k => S.monthOpen[k] ?? (k === keys[0]); // le mois le plus récent est ouvert par défaut
-  return `<div class="box"><h2 style="font-size:22px;margin-bottom:8px">${a ? 'Session en cours' : 'Nouvelle session'}</h2>${a ? `<div style="margin-bottom:12px">${catHtml(a.asc) || '<span class="mut">Ouvrez une voie dans le topo et choisissez son statut pour cette session.</span>'}</div><button class="btn" data-act="endsess">Terminer la session</button>` : `<p class="mut" style="margin-top:0">Au démarrage, les statuts de toutes les voies sont remis à zéro pour la session. À la fin, votre meilleur statut de chaque voie est conservé.</p><button class="btn" data-act="startsess">Démarrer</button>`}</div>
+  return `<div class="box"><h2 style="font-size:22px;margin-bottom:8px">${a ? 'Session en cours' : 'Nouvelle session'}</h2>${a ? `<div style="margin-bottom:12px">${styleSummary(a.asc)}${catHtml(a.asc) || '<span class="mut">Ouvrez une voie dans le topo et choisissez son statut pour cette session.</span>'}</div><button class="btn" data-act="endsess">Terminer la session</button>` : `<p class="mut" style="margin-top:0">Démarrer une nouvelle session.</p><button class="btn" data-act="startsess">Démarrer</button>`}</div>
   <div class="box"><h3 style="margin-bottom:8px">Sessions par mois</h3>${sessionsChart(list)}</div>
   <h3 style="margin:18px 0 6px">Sessions passées</h3>${keys.map(k => `<section class="month"><button class="mh" data-act="mon" data-v="${k}" aria-expanded="${open(k)}"><span class="chev">${open(k) ? '▾' : '▸'}</span><b style="flex:1;text-transform:capitalize">${monthLabel(k)}</b><span class="mut">${groups[k].length} session${groups[k].length > 1 ? 's' : ''}</span></button>${open(k) ? groups[k].map(sessionCard).join('') : ''}</section>`).join('') || '<p class="mut">Aucune session terminée pour le moment.</p>'}`;
 }
 
 const standalone = () => (window.matchMedia && matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true;
+function pseudoBox() {
+  return `<div class="box"><h3 style="margin-bottom:8px">Mon pseudo</h3><div class="row"><input type="text" id="newpseudo" maxlength="20" value="${e(S.user.pseudo)}" autocomplete="username" aria-label="Pseudo"><button class="btn" data-act="savepseudo">Enregistrer</button></div><p class="mut" style="margin-bottom:0">3 à 20 caractères.</p></div>`;
+}
 function offlineBox() {
   const ios = /iphone|ipad|ipod/i.test(navigator.userAgent);
   return `<div class="box"><h3 style="margin-bottom:8px">Mode hors ligne</h3><p class="mut" style="margin-top:0">${S.offline ? '📴 Pas de réseau en ce moment.' : '🟢 Connecté.'} ${S.pending ? S.pending + ' action(s) en attente d’envoi.' : 'Aucune action en attente.'} Vos réussites sont enregistrées sur le téléphone puis envoyées automatiquement.</p><div class="sts"><button class="chip" data-act="dlwall">📥 Télécharger le mur pour le hors-ligne</button>${installEvt ? `<button class="chip" data-act="install">📲 Installer l’application</button>` : ''}</div>${!standalone() && ios ? '<p class="mut" style="margin-bottom:0">Sur iPhone : touchez Partager puis « Sur l’écran d’accueil » pour installer l’application.</p>' : ''}</div>`;
@@ -358,6 +379,7 @@ function profilView() {
   <div class="stat"><div><b>${s.asc}</b>ascensions en session</div><div><b>${s.done}</b>voies réussies</div><div><b>${s.best || '—'}</b>plus haute cotation</div></div>
   <div class="box"><h3 style="margin-bottom:10px">Mes statuts</h3>${ST.map(x => `<div class="mut" style="display:flex;justify-content:space-between"><span>${x[1]}</span><b style="color:var(--ink)">${s.counts[x[0]]}</b></div><div class="meter"><i style="width:${s.counts[x[0]] / tot * 100}%"></i></div>`).join('')}</div>
   <div class="box"><h3 style="margin-bottom:10px">Voies les plus répétées</h3>${s.top.map(t => `<div class="v" style="border:0;padding:6px 0;cursor:default"><span class="dot" style="background:${COL[t.color]}"></span><b>${t.grade}</b><span class="n">Relais ${t.rel}</span><b>${t.n}×</b></div>`).join('') || '<p class="mut" style="margin:0">Pas encore d’ascension enregistrée en session.</p>'}</div>
+  ${pseudoBox()}
   ${offlineBox()}
   <div class="box"><h3 style="margin-bottom:8px">Mon rôle</h3>${S.user.role === 'admin' ? '<p class="mut" style="margin:0">Vous êtes administrateur (les rôles se gèrent dans l’onglet Club).</p>' : `<div class="sts"><button class="chip ${S.user.role === 'user' ? 'on' : ''}" data-act="myrole" data-v="user">Grimpeur</button><button class="chip ${S.user.role === 'opener' ? 'on' : ''}" data-act="myrole" data-v="opener">Ouvreur</button></div><p class="mut" style="margin-bottom:0">Les ouvreurs peuvent modifier le topo (relais et voies).</p>`}</div>
   <div class="box"><h3 style="margin-bottom:8px">Supprimer mon compte</h3><p class="mut" style="margin-top:0">Supprime définitivement votre compte, vos statuts, sessions et commentaires.</p><input type="password" id="delpw" placeholder="Mot de passe pour confirmer" autocomplete="current-password"><button class="btn del" style="margin-top:8px" data-act="delaccount">Supprimer mon compte</button></div>`;
@@ -417,7 +439,7 @@ function hallView() {
 }
 
 function loginView() {
-  return `<button class="chip" style="position:fixed;top:12px;right:12px" data-act="theme">${themeLabel()}</button><div class="login"><h1>Topo du mur</h1><p class="mut">Toutes les voies du club, vos ascensions, vos sessions.</p><div class="box"><div class="bar"><button class="chip ${S.auth === 'in' ? 'on' : ''}" data-act="auth" data-v="in">Se connecter</button><button class="chip ${S.auth === 'up' ? 'on' : ''}" data-act="auth" data-v="up">Créer un compte</button></div><input type="text" id="pseudo" placeholder="Pseudo" autocomplete="username" maxlength="20"><input type="password" id="pw" placeholder="Mot de passe" autocomplete="${S.auth === 'in' ? 'current-password' : 'new-password'}">${S.err ? `<p class="err">${e(S.err)}</p>` : ''}<button class="btn" style="width:100%;margin-top:8px" data-act="login">${S.auth === 'in' ? 'Se connecter' : 'Créer mon compte'}</button></div></div>`;
+  return `<button class="chip" style="position:fixed;top:12px;right:12px" data-act="theme">${themeLabel()}</button><div class="login"><h1>Topo</h1><p class="mut">Toutes les voies du club, vos ascensions, vos sessions.</p><div class="box"><div class="bar"><button class="chip ${S.auth === 'in' ? 'on' : ''}" data-act="auth" data-v="in">Se connecter</button><button class="chip ${S.auth === 'up' ? 'on' : ''}" data-act="auth" data-v="up">Créer un compte</button></div><input type="text" id="pseudo" placeholder="Pseudo" autocomplete="username" maxlength="20"><input type="password" id="pw" placeholder="Mot de passe" autocomplete="${S.auth === 'in' ? 'current-password' : 'new-password'}">${S.err ? `<p class="err">${e(S.err)}</p>` : ''}<button class="btn" style="width:100%;margin-top:8px" data-act="login">${S.auth === 'in' ? 'Se connecter' : 'Créer mon compte'}</button></div></div>`;
 }
 
 const themeNow = () => document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
@@ -476,6 +498,13 @@ document.addEventListener('click', async ev => {
     if (a === 'ackach') { S.newAch = null; render(); await api('POST', '/api/achievements/seen'); return; }
     if (a === 'tries') return await act({ type: 'tries', voieId: id, tries: Math.max(0, (S.topo.tries[id] || 0) + Number(v)) });
     if (a === 'mon') { S.monthOpen[v] = t.getAttribute('aria-expanded') !== 'true'; return render(); }
+    if (a === 'style') return await act({ type: 'style', voieId: id, style: styOf(id) === v ? null : v });
+    if (a === 'savepseudo') {
+      const d = await api('PUT', '/api/me/pseudo', { pseudo: val('newpseudo') });
+      S.user = d.user; TopoDB.put('kv', 'me', { user: d.user });
+      toast('✓ Pseudo modifié'); setTimeout(() => toast(''), 2500);
+      return await load();
+    }
     if (a === 'retry') { toast('Nouvelle tentative…'); await recover(); toast(''); return; }
     if (a === 'dlwall') return await downloadWall();
     if (a === 'install') { if (installEvt) { installEvt.prompt(); installEvt = null; } return render(); }
@@ -579,6 +608,7 @@ document.addEventListener('keydown', ev => {
   if (id === 'pw' || id === 'pseudo') document.querySelector('[data-act="login"]').click();
   if (id === 'cm') document.querySelector('[data-act="comment"]').click();
   if (id === 'relnum') document.querySelector('[data-act="saverel"]').click();
+  if (id === 'newpseudo') document.querySelector('[data-act="savepseudo"]').click();
 });
 
 // ---- Démarrage : on affiche d'abord la copie du téléphone, puis on se met à jour avec le serveur ----

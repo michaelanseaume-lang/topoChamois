@@ -98,6 +98,9 @@ if (!db.prepare("SELECT 1 FROM pragma_table_info('relais') WHERE name = 'photo'"
 
 if (!db.prepare("SELECT 1 FROM pragma_table_info('statuses') WHERE name = 'tries'").get())
   db.exec('ALTER TABLE statuses ADD COLUMN tries INTEGER NOT NULL DEFAULT 0; ALTER TABLE statuses ADD COLUMN worked_at TEXT');
+// Style de grimpe d'une voie : en tête ou en moulinette (champ ajouté au meilleur statut et aux lignes de session)
+for (const t of ['statuses', 'ascents'])
+  if (!db.prepare(`SELECT 1 FROM pragma_table_info('${t}') WHERE name = 'style'`).get()) db.exec(`ALTER TABLE ${t} ADD COLUMN style TEXT`);
 // Le statut « non réalisé » n'existe plus (une voie n'est pas réalisée par défaut) ; les essais passent dans leur propre table
 db.prepare('INSERT OR IGNORE INTO voie_tries(user_id, voie_id, n) SELECT user_id, voie_id, tries FROM statuses WHERE tries > 0').run();
 db.prepare("DELETE FROM statuses WHERE status = 'non'").run();
@@ -128,6 +131,8 @@ const COLORS = ['rouge', 'orange', 'jaune', 'vert', 'bleu', 'violet', 'rose', 'n
 // « chute » (sortie avec chute) n'existe que pendant une session ; à la fin de la session elle devient « travail en cours »
 const STATUSES = ['avue', 'flash', 'apres', 'travail', 'chute'];
 const RANK = { avue: 4, flash: 3, apres: 2, travail: 1, chute: 1 }; // à vue > flash > après travail > travail en cours
+const STYLES = ['tete', 'moulinette'];
+const sr = x => ({ tete: 2, moulinette: 1 }[x] || 0); // à statut égal, l'en-tête est meilleure que la moulinette
 const DONE = ['avue', 'flash', 'apres'];
 const DONE_SQL = DONE.map(s => `'${s}'`).join(',');
 const gi = g => GRADES.indexOf(g);
@@ -251,6 +256,19 @@ app.post('/api/login', throttle, (req, res) => {
 });
 app.post('/api/logout', (req, res) => { setCookie(req, res, null); res.json({ ok: true }); });
 app.get('/api/me', (req, res) => res.json({ user: req.user }));
+app.put('/api/me/pseudo', auth, wrap((req, res) => { // changer de pseudo
+  const pseudo = String(req.body.pseudo || '').trim(), old = req.user.pseudo;
+  need(/^[\p{L}\p{N}_.-]{3,20}$/u.test(pseudo), 'Pseudo : 3 à 20 caractères (lettres, chiffres, _ . -)');
+  if (pseudo !== old) {
+    const taken = db.prepare('SELECT id FROM users WHERE pseudo = ?').get(pseudo); // insensible à la casse
+    need(!taken || taken.id === req.user.id, 'Ce pseudo est déjà pris', 409);
+    db.transaction(() => {
+      db.prepare('UPDATE users SET pseudo = ? WHERE id = ?').run(pseudo, req.user.id);
+      db.prepare('UPDATE voies SET setter = ? WHERE setter = ? COLLATE NOCASE').run(pseudo, old); // les voies ouvertes sous l'ancien pseudo suivent
+    })();
+  }
+  res.json({ user: userById.get(req.user.id) });
+}));
 app.put('/api/me/role', auth, (req, res) => { // chacun choisit entre grimpeur et ouvreur
   if (req.user.role === 'admin') return res.status(400).json({ error: 'Les administrateurs changent de rôle depuis l’onglet Club' });
   if (!['user', 'opener'].includes(req.body.role)) return res.status(400).json({ error: 'Rôle invalide' });
@@ -300,8 +318,11 @@ app.get('/api/topo', auth, (req, res) => {
   const my = Object.fromEntries(db.prepare('SELECT voie_id, status FROM statuses WHERE user_id = ?').all(uid).map(r => [r.voie_id, r.status])); // meilleur statut
   const tries = Object.fromEntries(db.prepare('SELECT voie_id, n FROM voie_tries WHERE user_id = ?').all(uid).map(r => [r.voie_id, r.n]));
   const s = activeSession(uid);
+  const myStyle = Object.fromEntries(db.prepare('SELECT voie_id, style FROM statuses WHERE user_id = ? AND style IS NOT NULL').all(uid).map(r => [r.voie_id, r.style]));
+  const sessStyle = {};
+  if (s) for (const r of db.prepare('SELECT voie_id, style FROM ascents WHERE session_id = ? AND voie_id IS NOT NULL ORDER BY id').all(s.id)) { if (r.style) sessStyle[r.voie_id] = r.style; else delete sessStyle[r.voie_id]; }
   const sess = s ? Object.fromEntries(db.prepare('SELECT voie_id, status FROM ascents WHERE session_id = ? AND voie_id IS NOT NULL ORDER BY id').all(s.id).map(r => [r.voie_id, r.status])) : {}; // statuts de la session en cours
-  res.json({ relais, my, sess, tries, ach: ach.unseen(uid), champ: champ.unseen(uid), session: s ? { id: s.id } : null, total, limits: { photo: MAX_PHOTO_MB, video: MAX_VIDEO_MB } });
+  res.json({ relais, my, sess, myStyle, sessStyle, tries, ach: ach.unseen(uid), champ: champ.unseen(uid), session: s ? { id: s.id } : null, total, limits: { photo: MAX_PHOTO_MB, video: MAX_VIDEO_MB } });
 });
 
 app.post('/api/relais', auth, opener, (req, res) => {
@@ -376,9 +397,9 @@ app.delete('/api/voies/:id', auth, opener, (req, res) => { // supprime ses vidé
 });
 
 // ---------- Interactions grimpeur ----------
-function addAscent(sessionId, uid, v, status, at) {
-  db.prepare('INSERT INTO ascents(user_id, session_id, voie_id, grade, color, status, created_at) VALUES(?,?,?,?,?,?,?)')
-    .run(uid, sessionId, v.id, v.grade, v.color, status, at || now());
+function addAscent(sessionId, uid, v, status, at, style) {
+  db.prepare('INSERT INTO ascents(user_id, session_id, voie_id, grade, color, status, created_at, style) VALUES(?,?,?,?,?,?,?,?)')
+    .run(uid, sessionId, v.id, v.grade, v.color, status, at || now(), style || null);
 }
 // Actions du grimpeur : fonctions communes à l'API directe et à la synchronisation hors ligne (/api/sync).
 // `at` = date réelle de l'action (utile quand elle a été faite sans réseau).
@@ -420,10 +441,19 @@ const doTries = db.transaction((uid, voieId, tries) => { // compteur d'essais (c
 });
 const doRepeat = db.transaction((uid, voieId, at) => { // « refaite pendant la session »
   const v = getVoie(voieId), s = activeSession(uid);
-  const last = s && db.prepare('SELECT status FROM ascents WHERE session_id = ? AND voie_id = ? ORDER BY id DESC LIMIT 1').get(s.id, v.id);
+  const last = s && db.prepare('SELECT status, style FROM ascents WHERE session_id = ? AND voie_id = ? ORDER BY id DESC LIMIT 1').get(s.id, v.id);
   need(last && isDone(last.status), 'Une réussite pendant la session est nécessaire');
-  addAscent(s.id, uid, v, last.status, at);
+  addAscent(s.id, uid, v, last.status, at, last.style);
   addClimb(uid, v, last.status, at);
+});
+const doStyle = db.transaction((uid, voieId, style) => { // en tête / en moulinette : style de la session en cours, ou du meilleur statut hors session
+  const v = getVoie(voieId), s = activeSession(uid);
+  need(style === null || STYLES.includes(style), 'Style invalide');
+  if (s) {
+    need(db.prepare('UPDATE ascents SET style = ? WHERE session_id = ? AND voie_id = ?').run(style, s.id, v.id).changes, 'Choisissez d’abord un statut');
+    return;
+  }
+  need(db.prepare('UPDATE statuses SET style = ? WHERE user_id = ? AND voie_id = ?').run(style, uid, v.id).changes, 'Choisissez d’abord un statut');
 });
 const doValidate = db.transaction((uid, voieId) => { // une seule voix par personne : validation OU contestation
   const v = getVoie(voieId);
@@ -454,17 +484,21 @@ const doSessionStart = db.transaction((uid, at) => { if (!activeSession(uid)) db
 const doSessionEnd = db.transaction((uid, at) => {
   const s = activeSession(uid);
   if (!s) return;
-  const rows = db.prepare('SELECT voie_id, status FROM ascents WHERE session_id = ? AND voie_id IS NOT NULL ORDER BY id').all(s.id);
+  const rows = db.prepare('SELECT voie_id, status, style FROM ascents WHERE session_id = ? AND voie_id IS NOT NULL ORDER BY id').all(s.id);
   if (!db.prepare('SELECT COUNT(*) n FROM ascents WHERE session_id = ?').get(s.id).n) return void db.prepare('DELETE FROM sessions WHERE id = ?').run(s.id);
-  // Meilleur résultat de chaque voie dans la session (une chute compte comme « travail en cours »)
+  // Meilleur résultat de chaque voie dans la session (une chute compte comme « travail en cours » ; à statut égal, l'en-tête passe avant la moulinette)
   const best = new Map();
-  for (const r of rows) { const m = r.status === 'chute' ? 'travail' : r.status; if (!best.has(r.voie_id) || RANK[m] > RANK[best.get(r.voie_id)]) best.set(r.voie_id, m); }
+  for (const r of rows) {
+    const m = r.status === 'chute' ? 'travail' : r.status, b = best.get(r.voie_id);
+    if (!b || RANK[m] > RANK[b.m] || (RANK[m] === RANK[b.m] && sr(r.style) > sr(b.style))) best.set(r.voie_id, { m, style: r.style || null });
+  }
   // Fusion dans le meilleur statut enregistré : il ne baisse jamais (à vue > flash > après travail > travail en cours)
-  for (const [vid, m] of best) {
-    const cur = db.prepare('SELECT status FROM statuses WHERE user_id = ? AND voie_id = ?').get(uid, vid);
-    if (!cur) db.prepare('INSERT INTO statuses(user_id, voie_id, status, updated_at, worked_at) VALUES(?,?,?,?,?)').run(uid, vid, m, at, m === 'travail' ? at : null);
+  for (const [vid, { m, style }] of best) {
+    const cur = db.prepare('SELECT status, style FROM statuses WHERE user_id = ? AND voie_id = ?').get(uid, vid);
+    if (!cur) db.prepare('INSERT INTO statuses(user_id, voie_id, status, updated_at, worked_at, style) VALUES(?,?,?,?,?,?)').run(uid, vid, m, at, m === 'travail' ? at : null, style);
     else {
-      if (RANK[m] > RANK[cur.status]) db.prepare('UPDATE statuses SET status = ?, updated_at = ? WHERE user_id = ? AND voie_id = ?').run(m, at, uid, vid);
+      if (RANK[m] > RANK[cur.status]) db.prepare('UPDATE statuses SET status = ?, style = ?, updated_at = ? WHERE user_id = ? AND voie_id = ?').run(m, style, at, uid, vid);
+      else if (RANK[m] === RANK[cur.status] && sr(style) > sr(cur.style)) db.prepare('UPDATE statuses SET style = ? WHERE user_id = ? AND voie_id = ?').run(style, uid, vid);
       if (m === 'travail') db.prepare('UPDATE statuses SET worked_at = COALESCE(worked_at, ?) WHERE user_id = ? AND voie_id = ?').run(at, uid, vid);
     }
   }
@@ -472,6 +506,7 @@ const doSessionEnd = db.transaction((uid, at) => {
 });
 const ok = (res) => res.json({ ok: true });
 app.put('/api/voies/:id/status', auth, wrap((req, res) => { doStatus(req.user.id, req.params.id, req.body.status || null, now()); ok(res); }));
+app.put('/api/voies/:id/style', auth, wrap((req, res) => { doStyle(req.user.id, req.params.id, req.body.style || null); ok(res); }));
 app.put('/api/voies/:id/tries', auth, wrap((req, res) => { doTries(req.user.id, req.params.id, req.body.tries); ok(res); }));
 app.post('/api/voies/:id/repeat', auth, wrap((req, res) => { doRepeat(req.user.id, req.params.id, now()); ok(res); }));
 app.post('/api/voies/:id/validate', auth, wrap((req, res) => { doValidate(req.user.id, req.params.id); ok(res); }));
@@ -486,6 +521,7 @@ function applyAction(uid, a) {
   switch (a.type) {
     case 'status': need(a.status === null || a.status === undefined || typeof a.status === 'string', 'Statut invalide'); return doStatus(uid, id, a.status || null, at);
     case 'tries': return doTries(uid, id, a.tries);
+    case 'style': return doStyle(uid, id, a.style || null);
     case 'repeat': return doRepeat(uid, id, at);
     case 'validate': return doValidate(uid, id);
     case 'contest': return doContest(uid, id, a.grade);
@@ -611,7 +647,7 @@ app.get('/api/profile', auth, (req, res) => {
   const best = bestOf(doneGrades().filter(r => r.uid === uid));
   const sessions = db.prepare('SELECT * FROM sessions WHERE user_id = ? ORDER BY started_at DESC LIMIT 1000').all(uid);
   const byS = {};
-  if (sessions.length) db.prepare(`SELECT a.session_id, a.voie_id, a.grade, a.color, a.status, r.num rel FROM ascents a LEFT JOIN voies v ON v.id = a.voie_id LEFT JOIN relais r ON r.id = v.relais_id
+  if (sessions.length) db.prepare(`SELECT a.session_id, a.voie_id, a.grade, a.color, a.status, a.style, r.num rel FROM ascents a LEFT JOIN voies v ON v.id = a.voie_id LEFT JOIN relais r ON r.id = v.relais_id
     WHERE a.session_id IN (${sessions.map(s => s.id).join(',')}) ORDER BY a.id`)
     .all().forEach(a => (byS[a.session_id] ||= []).push(a));
   const out = sessions.map(s => ({ id: s.id, started: s.started_at, ended: s.ended_at, asc: byS[s.id] || [] }));
