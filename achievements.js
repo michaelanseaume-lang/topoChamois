@@ -1,6 +1,6 @@
 'use strict';
 // Succès : définitions + évaluation. Un succès débloqué est définitif (table user_achievements).
-module.exports = function (db, { GRADES, DONE_SQL }) {
+module.exports = function (db, { GRADES, DONE_SQL, notifyMerged }) {
   const gi = g => GRADES.indexOf(g), DAY = 86400000;
   const D = [];
   const add = (cat, key, icon, title, desc, goal, val) => D.push({ cat, key, icon, title, desc, goal, val });
@@ -119,10 +119,12 @@ module.exports = function (db, { GRADES, DONE_SQL }) {
     };
   }
 
-  function evaluate(uid) { // débloque ce qui doit l'être ; renvoie le contexte calculé
+  function evaluate(uid, silent) { // débloque ce qui doit l'être (silent : sans notification, pour la reprise de l'existant) ; renvoie le contexte calculé
     const c = ctx(uid), have = new Set(db.prepare('SELECT key FROM user_achievements WHERE user_id = ?').all(uid).map(r => r.key));
     const ins = db.prepare('INSERT OR IGNORE INTO user_achievements(user_id, key, unlocked_at) VALUES(?,?,?)'), t = new Date().toISOString();
-    D.filter(d => !have.has(d.key) && d.val(c) >= d.goal).forEach(d => ins.run(uid, d.key, t));
+    const won = D.filter(d => !have.has(d.key) && d.val(c) >= d.goal);
+    won.forEach(d => ins.run(uid, d.key, t));
+    if (!silent && notifyMerged) won.forEach(d => notifyMerged('achievement', uid, null, { key: d.key, icon: d.icon, title: d.title })); // regroupés si plusieurs d'un coup
     return c;
   }
   function list(uid) {

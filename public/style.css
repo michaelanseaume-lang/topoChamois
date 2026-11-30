@@ -111,3 +111,16 @@ details.box summary{cursor:pointer;font-weight:600}
 .v.hl{animation:hl 3.5s ease-out;box-shadow:inset 4px 0 0 var(--ac)}
 @keyframes hl{0%,60%{background:color-mix(in srgb,var(--ac) 28%,transparent)}100%{background:transparent}}
 @media(prefers-reduced-motion:reduce){.v.hl{animation:none;background:color-mix(in srgb,var(--ac) 18%,transparent)}}
+
+.bell{position:relative}
+.badge{position:absolute;top:-7px;right:-7px;min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:#D6382F;color:#fff;font:700 11px/18px 'Instrument Sans',system-ui,sans-serif;text-align:center}
+.nov{background:transparent;align-items:flex-start;justify-content:flex-end;z-index:8}
+.notif{margin:calc(env(safe-area-inset-top,0px) + 56px) 8px 0;width:min(94vw,400px);max-height:72vh;overflow:auto;background:var(--card);border:1px solid var(--line);border-radius:14px;box-shadow:0 10px 30px rgba(0,0,0,.28)}
+.nhead{display:flex;align-items:center;justify-content:space-between;padding:12px 14px;position:sticky;top:0;background:var(--card);border-bottom:1px solid var(--line)}
+.nitem{display:flex;gap:10px;width:100%;text-align:left;background:none;border:0;border-top:1px solid var(--line);padding:11px 14px;font-size:14px;line-height:1.35;color:var(--ink)}
+.nhead + .nitem,.mut + .nitem{border-top:0}
+button.nitem:hover{background:color-mix(in srgb,var(--ac) 8%,transparent)}
+.nitem.new{background:color-mix(in srgb,var(--ac) 14%,var(--card));box-shadow:inset 3px 0 0 var(--ac)}
+.nico{font-size:20px;line-height:1.2;flex:none}
+.nbody{display:flex;flex-direction:column;gap:2px;min-width:0;overflow-wrap:anywhere}
+.ntime{color:var(--mut);font-size:12px}

@@ -10,7 +10,7 @@ const styShort = { tete: 'tête', moulinette: 'moulinette' };
 const SRANK = { tete: 2, moulinette: 1 }; // à statut égal, l'en-tête passe avant la moulinette
 const DONE = ['avue', 'flash', 'apres'];
 const ROLES = [['user', 'Grimpeur'], ['opener', 'Ouvreur'], ['admin', 'Admin']];
-const S = { relEdit: null, focus: null, sector: 'all', map: null, monthOpen: {}, offline: false, pending: 0, pendV: new Set(), missing: false, user: null, tab: 'topo', open: null, draft: null, admin: false, auth: 'in', err: '', topo: null, profile: null, club: null, members: null, comments: [], videos: [], zoom: null, ach: null, newAch: null, clubTab: 'champ', fl: [], champ: null, hall: null, newChamp: null };
+const S = { notifOpen: false, notifItems: null, notifNew: new Set(), relEdit: null, focus: null, sector: 'all', map: null, monthOpen: {}, offline: false, pending: 0, pendV: new Set(), missing: false, user: null, tab: 'topo', open: null, draft: null, admin: false, auth: 'in', err: '', topo: null, profile: null, club: null, members: null, comments: [], videos: [], zoom: null, ach: null, newAch: null, clubTab: 'champ', fl: [], champ: null, hall: null, newChamp: null };
 
 const e = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const ci = g => GR.indexOf(g);
@@ -451,6 +451,89 @@ function netBar() {
   return `<div class="net ${S.offline ? 'off' : ''}" role="status"><span>${S.offline ? '📴 Hors ligne' + (S.pending ? '' : ' — vos actions seront envoyées au retour du réseau') : '🔄 Synchronisation en cours'}${n}</span><span style="flex:1"></span><button class="chip" data-act="retry">Réessayer</button></div>`;
 }
 
+// ---- Notifications du club : cloche dans l'en-tête + boîte de lecture ----
+const unreadN = () => (S.topo && S.topo.unread) || 0;
+const unreadLabel = () => unreadN() ? `Notifications (${unreadN()} non lue${unreadN() > 1 ? 's' : ''})` : 'Notifications';
+const unreadBadge = () => unreadN() ? `<span class="badge">${unreadN() > 9 ? '9+' : unreadN()}</span>` : '';
+function setBadge(n) { // met à jour la pastille sans refaire toute la page (on ne perd pas un commentaire en cours de saisie)
+  if (S.topo) S.topo.unread = n;
+  const b = document.querySelector('.bell'); if (!b) return;
+  const old = b.querySelector('.badge'); if (old) old.remove();
+  if (n > 0) { const sp = document.createElement('span'); sp.className = 'badge'; sp.textContent = n > 9 ? '9+' : String(n); b.appendChild(sp); }
+  b.setAttribute('aria-label', unreadLabel());
+}
+const NOTIF_ICON = { voie_added: '➕', voie_deleted: '🗑️', comment: '💬', video: '🎬', contest: '⚖️', grade_changed: '🔁', trophy: '🏆', achievement: '🏅' };
+const MEDAL_TXT = { gold: ['🥇', 'd’or'], silver: ['🥈', 'd’argent'], bronze: ['🥉', 'de bronze'] };
+function ago(iso) {
+  const s = (Date.now() - Date.parse(iso)) / 1000;
+  if (s < 60) return 'à l’instant';
+  if (s < 3600) return `il y a ${Math.floor(s / 60)} min`;
+  if (s < 86400) return `il y a ${Math.floor(s / 3600)} h`;
+  if (s < 172800) return 'hier';
+  if (s < 30 * 86400) return `il y a ${Math.floor(s / 86400)} j`;
+  return new Date(iso).toLocaleDateString('fr-FR');
+}
+function notifText(n) {
+  const who = `<b>${e(n.actor || 'Un membre')}</b>`, d = n.data, cur = n.voie ? { ...d, ...n.voie } : d; // voie encore au topo : cotation, couleur et relais à jour
+  const dot = c => `<span class="dot" style="width:11px;height:11px;vertical-align:-1px;background:${COL[c] || '#999'}"></span>`;
+  const vd = x => `<b>${e(x.grade)}</b> ${dot(x.color)} <span class="mut">relais ${x.rel ?? '?'}</span>`;
+  const list = a => [...new Set(a)].join(', ');
+  switch (n.type) {
+    case 'voie_added': case 'voie_deleted': {
+      const add = n.type === 'voie_added', items = d.items || [d], cnt = d.n || items.length;
+      if (cnt === 1) return `${who} a ${add ? 'ajouté une voie' : 'supprimé la voie'} ${vd(n.voie ? cur : items[0])}`;
+      return `${who} a ${add ? 'ajouté' : 'supprimé'} <b>${cnt} voies</b> <span class="mut">(relais ${list(items.map(x => x.rel))}${cnt > items.length ? '…' : ''})</span>`;
+    }
+    case 'comment': return `${who} a commenté la voie ${vd(cur)} : « ${e(d.text)} »`;
+    case 'video': return `${who} a ajouté une vidéo sur la voie ${vd(cur)}`;
+    case 'contest': return `${who} conteste la cotation de la voie ${vd(cur)} et propose <b>${e(d.proposed)}</b>`;
+    case 'grade_changed': return `${who} a changé la cotation de la voie ${dot(cur.color)} <span class="mut">relais ${cur.rel ?? '?'}</span> : <b>${e(d.from)}</b> → <b>${e(d.to)}</b>`;
+    case 'trophy': { const m = MEDAL_TXT[d.medal] || ['🏆', '']; return `${who} a remporté la médaille ${m[1]} ${m[0]} du championnat de ${e(periodLabel(d.period))} <span class="mut">(${d.points} pts)</span>`; }
+    case 'achievement': {
+      const items = d.items || [d], cnt = d.n || items.length;
+      return cnt === 1 ? `${who} a débloqué le succès ${items[0].icon} « ${e(items[0].title)} »` : `${who} a débloqué <b>${cnt} succès</b> <span class="mut">${items.slice(-4).map(x => e(x.title)).join(', ')}${cnt > 4 ? '…' : ''}</span>`;
+    }
+  }
+  return who;
+}
+function notifPanel() {
+  const items = S.notifItems;
+  const row = n => {
+    const inner = `<span class="nico" aria-hidden="true">${NOTIF_ICON[n.type] || '🔔'}</span><span class="nbody">${notifText(n)}<span class="ntime">${ago(n.created_at)}</span></span>`;
+    const cls = `nitem${S.notifNew.has(n.id) ? ' new' : ''}`;
+    return n.voie || n.type === 'trophy' ? `<button class="${cls}" data-act="gotonotif" data-v="${n.id}">${inner}</button>` : `<div class="${cls}">${inner}</div>`;
+  };
+  return `<div class="ov nov" data-act="closenotif"><div class="notif" role="dialog" aria-label="Notifications"><div class="nhead"><h3>Notifications</h3><button class="chip" data-act="closenotif">Fermer</button></div>${S.offline ? '<p class="mut" style="margin:0;padding:8px 14px">📴 Hors ligne : dernière liste enregistrée sur le téléphone.</p>' : ''}${items === null ? '<p class="mut" style="padding:14px">Chargement…</p>' : items.length ? items.map(row).join('') : '<p class="mut" style="padding:14px">Rien de nouveau pour l’instant.</p>'}</div></div>`;
+}
+async function openNotifs() {
+  S.notifOpen = true; S.notifNew = new Set();
+  S.notifItems = (clone(await TopoDB.get('kv', 'notifs')) || {}).items || null; render(); // d'abord la copie du téléphone
+  try {
+    const d = await cachedGet('notifs', '/api/notifications');
+    S.notifItems = d.items;
+    if (!S.offline) { // les nouvelles restent surlignées le temps de la lecture, puis la pastille repasse à zéro
+      S.notifNew = new Set(d.items.filter(i => i.unread).map(i => i.id));
+      if (d.unread) { await api('POST', '/api/notifications/read'); setBadge(0); }
+    }
+  } catch (er) { if (!(er instanceof Offline)) console.warn(er); }
+  render();
+}
+async function pollNotifs() { // toutes les minutes, en ligne : met à jour la pastille
+  if (!S.user || S.offline || S.notifOpen || document.visibilityState !== 'visible') return;
+  try { const d = await api('GET', '/api/notifications/count'); if (d.unread !== unreadN()) setBadge(d.unread); } catch { }
+}
+async function goToVoie(vid, openSheet) { // affiche la voie dans le topo, avec son relais (et ouvre sa fiche si demandé)
+  const n = relNum(vid);
+  if (n === null) return alert('Cette voie n’existe plus dans le topo.');
+  S.tab = 'topo'; S.open = openSheet ? vid : null; S.draft = null; S.fl = []; S.focus = vid;
+  if (S.sector !== 'all') S.sector = n > 30 ? 'all' : sectorOf(n);
+  if (openSheet) { S.comments = []; S.videos = []; }
+  await hydrate(); render();
+  const row = document.querySelector(`.v[data-act="open"][data-v="${vid}"]`); if (row) row.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  setTimeout(() => { if (S.focus === vid) S.focus = null; const r = document.querySelector(`.v[data-v="${vid}"]`); if (r) r.classList.remove('hl'); }, 3500);
+  load().catch(er => console.warn(er));
+}
+
 function relModal() {
   const n = S.relEdit.num;
   return `<div class="ov" style="z-index:12;align-items:center" data-act="closerel"><div class="sheet pop" role="dialog" aria-label="Numéro du relais"><h2 style="font-size:20px">Numéro du relais</h2><p class="mut">Le secteur dépend du numéro : relais 1 à 3 = secteur 1, 4 à 6 = secteur 2, etc. Si le numéro est déjà pris, vous pourrez échanger les deux relais.</p><input type="number" id="relnum" min="1" max="999" inputmode="numeric" value="${n}"><div class="row" style="margin-top:14px"><button class="btn" data-act="saverel">Enregistrer</button><button class="btn sec" data-act="closerel">Annuler</button></div></div></div>`;
@@ -462,9 +545,9 @@ function render() {
   if (!S.user) { a.innerHTML = loginView(); return; }
   const views = { topo, session: sessionView, profil: profilView, club: clubView, succes: achView };
   const ready = S.topo && (S.tab === 'topo' || (S.tab === 'club' ? S.club && S.champ : S.tab === 'succes' ? S.ach : S.profile));
-  a.innerHTML = `<header><h1>Topo</h1><button class="pill" data-act="theme" aria-label="Changer de thème">${themeLabel()}</button>${isOpener() ? `<button class="pill ${S.admin ? 'on' : ''}" data-act="admin" aria-pressed="${S.admin}">Mode ouvreur</button>` : ''}<button class="pill" data-act="logout">${e(S.user.pseudo)} · Quitter</button></header>${netBar()}
+  a.innerHTML = `<header><h1>Topo</h1><button class="pill bell" data-act="notif" aria-haspopup="dialog" aria-label="${unreadLabel()}">🔔${unreadBadge()}</button><button class="pill" data-act="theme" aria-label="Changer de thème">${themeLabel()}</button>${isOpener() ? `<button class="pill ${S.admin ? 'on' : ''}" data-act="admin" aria-pressed="${S.admin}">Mode ouvreur</button>` : ''}<button class="pill" data-act="logout">${e(S.user.pseudo)} · Quitter</button></header>${netBar()}
   <nav>${[['topo', 'Topo'], ['session', 'Sessions'], ['profil', 'Profil'], ['club', 'Club'], ['succes', 'Succès']].map(t => `<button class="${S.tab === t[0] ? 'on' : ''}" data-act="tab" data-v="${t[0]}">${t[1]}</button>`).join('')}</nav>
-  <main>${ready ? views[S.tab]() : (S.missing ? '<p class="mut">Ces données ne sont pas encore enregistrées sur ce téléphone : ouvrez cet onglet une fois avec du réseau.</p>' : '<p class="mut">Chargement…</p>')}</main>${S.open !== null && ready ? sheet() : ''}${S.newAch ? achPopup() : ''}${S.newChamp ? champPopup() : ''}${S.relEdit ? relModal() : ''}${S.zoom ? `<div class="ov" data-act="unzoom" style="z-index:12"><img src="${S.zoom}" alt="" style="max-width:96%;max-height:92%;border-radius:10px"></div>` : ''}`;
+  <main>${ready ? views[S.tab]() : (S.missing ? '<p class="mut">Ces données ne sont pas encore enregistrées sur ce téléphone : ouvrez cet onglet une fois avec du réseau.</p>' : '<p class="mut">Chargement…</p>')}</main>${S.open !== null && ready ? sheet() : ''}${S.newAch ? achPopup() : ''}${S.newChamp ? champPopup() : ''}${S.relEdit ? relModal() : ''}${S.notifOpen ? notifPanel() : ''}${S.zoom ? `<div class="ov" data-act="unzoom" style="z-index:12"><img src="${S.zoom}" alt="" style="max-width:96%;max-height:92%;border-radius:10px"></div>` : ''}`;
   if (keep.id) { const el = document.getElementById(keep.id); if (el) el.focus(); }
 }
 
@@ -477,7 +560,7 @@ function syncDraft() {
 document.addEventListener('click', async ev => {
   const t = ev.target.closest('[data-act]'); if (!t) return;
   const a = t.dataset.act, v = t.dataset.v, id = S.open;
-  if ((a === 'close' || a === 'closerel') && t.classList.contains('ov') && ev.target !== t) return; // un clic dans la fiche ne la ferme pas
+  if ((a === 'close' || a === 'closerel' || a === 'closenotif') && t.classList.contains('ov') && ev.target !== t) return; // un clic dans la fiche ne la ferme pas
   try {
     if (a === 'theme') {
       const n = themeNow() === 'dark' ? 'light' : 'dark';
@@ -522,14 +605,15 @@ document.addEventListener('click', async ev => {
       if (S.sector !== 'all' && Number.isInteger(num)) S.sector = num > 30 ? 'all' : sectorOf(num); // pour que le relais reste visible
       return await load();
     }
-    if (a === 'gotovoie') { // depuis une session : afficher la voie dans le topo, avec son relais
-      const n = relNum(Number(v));
-      if (n === null) return alert('Cette voie n’existe plus dans le topo.');
-      S.tab = 'topo'; S.open = null; S.draft = null; S.fl = []; S.sector = n > 30 ? 'all' : sectorOf(n); S.focus = Number(v);
-      await hydrate(); render();
-      const row = document.querySelector(`.v[data-act="open"][data-v="${v}"]`); if (row) row.scrollIntoView({ block: 'center', behavior: 'smooth' });
-      setTimeout(() => { if (S.focus === Number(v)) S.focus = null; const r = document.querySelector(`.v[data-v="${v}"]`); if (r) r.classList.remove('hl'); }, 3500);
-      load().catch(er => console.warn(er)); return;
+    if (a === 'gotovoie') return await goToVoie(Number(v)); // depuis une session
+    if (a === 'notif') { if (S.notifOpen) { S.notifOpen = false; S.notifNew = new Set(); return render(); } return await openNotifs(); }
+    if (a === 'closenotif') { S.notifOpen = false; S.notifNew = new Set(); return render(); }
+    if (a === 'gotonotif') {
+      const n = (S.notifItems || []).find(x => x.id === Number(v)); S.notifOpen = false; S.notifNew = new Set();
+      if (!n) return render();
+      if (n.type === 'trophy') { S.tab = 'club'; S.clubTab = 'champ'; S.open = null; await hydrate(); render(); load().catch(er => console.warn(er)); return; }
+      if (n.voie) return await goToVoie(n.voie.id, true);
+      return render();
     }
     if (a === 'sector') { S.sector = v === 'all' ? (S.sector === 'all' ? null : 'all') : (S.sector === Number(v) ? null : Number(v)); return render(); } // re-cliquer sur le secteur choisi le masque de nouveau
     if (a === 'fl') { S.fl = v ? (S.fl.includes(v) ? S.fl.filter(x => x !== v) : [...S.fl, v]) : []; return render(); }
@@ -602,6 +686,7 @@ document.addEventListener('change', async ev => {
   await load();
 });
 document.addEventListener('keydown', ev => {
+  if (ev.key === 'Escape' && S.notifOpen) { S.notifOpen = false; S.notifNew = new Set(); render(); return; }
   if ((ev.key === 'Enter' || ev.key === ' ') && ev.target.classList && ev.target.classList.contains('wm-sec')) { ev.preventDefault(); ev.target.dispatchEvent(new MouseEvent('click', { bubbles: true })); return; } // secteur de la carte au clavier (les éléments SVG n'ont pas de méthode click())
   if (ev.key !== 'Enter') return;
   const id = ev.target.id;
@@ -614,7 +699,8 @@ document.addEventListener('keydown', ev => {
 // ---- Démarrage : on affiche d'abord la copie du téléphone, puis on se met à jour avec le serveur ----
 window.addEventListener('online', () => { if (S.user) recover(); });
 window.addEventListener('offline', () => { S.offline = true; render(); });
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && S.user && (S.pending || S.offline)) recover(); }); // synchronisation de secours à la réouverture
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && S.user && (S.pending || S.offline)) recover(); else pollNotifs(); });
+setInterval(pollNotifs, 60000); // synchronisation de secours à la réouverture
 setInterval(() => { if (S.user && (S.pending || S.offline) && document.visibilityState === 'visible') recover(); }, 30000);
 window.addEventListener('beforeinstallprompt', ev => { ev.preventDefault(); installEvt = ev; if (S.user) render(); });
 window.addEventListener('appinstalled', () => { installEvt = null; if (S.user) render(); });

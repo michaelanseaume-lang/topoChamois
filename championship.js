@@ -84,6 +84,8 @@ module.exports = function (db, { GRADES }) {
         db.prepare('INSERT INTO championships(period, closed_at) VALUES(?,?)').run(period, now());
         const medal = ['gold', 'silver', 'bronze'];
         standings(period).forEach(r => db.prepare('INSERT INTO results(period, user_id, rank, points, medal) VALUES(?,?,?,?,?)').run(period, r.id, r.rank, r.points, medal[r.rank - 1] || null));
+        standings(period).filter(r => r.rank <= 3).forEach(r => db.prepare("INSERT INTO notifications(type, actor_id, voie_id, data, created_at) VALUES('trophy', ?, NULL, ?, ?)")
+          .run(r.id, JSON.stringify({ medal: medal[r.rank - 1], period, points: r.points }), now())); // le trophée apparaît dans les notifications du club
       })();
     });
   }

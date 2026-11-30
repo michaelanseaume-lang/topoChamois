@@ -86,6 +86,13 @@ CREATE TABLE IF NOT EXISTS sync_actions(id TEXT PRIMARY KEY, user_id INTEGER NOT
 -- Compteur d'essais par voie (cumulé sur toutes les sessions)
 CREATE TABLE IF NOT EXISTS voie_tries(user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   voie_id INTEGER NOT NULL REFERENCES voies(id) ON DELETE CASCADE, n INTEGER NOT NULL, PRIMARY KEY(user_id, voie_id));
+-- Notifications du club (fil commun) : un événement = une ligne ; chaque membre a seulement un repère « lu jusqu'à »
+CREATE TABLE IF NOT EXISTS notifications(
+  id INTEGER PRIMARY KEY, type TEXT NOT NULL, actor_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+  voie_id INTEGER REFERENCES voies(id) ON DELETE SET NULL, data TEXT NOT NULL, created_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_notif_actor ON notifications(actor_id, type, created_at);
+CREATE TABLE IF NOT EXISTS notif_reads(user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, last_id INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS user_achievements(
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, key TEXT NOT NULL,
   unlocked_at TEXT NOT NULL, seen INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(user_id, key));
@@ -144,10 +151,31 @@ const need = (cond, msg, status) => { if (!cond) throw new Fail(msg, status); };
 const wrap = fn => (req, res) => { try { fn(req, res); } catch (e) { if (e instanceof Fail) return res.status(e.status).json({ error: e.message }); throw e; } };
 // Date réelle d'une action faite hors ligne : acceptée si plausible (ni dans le futur, ni plus vieille de 60 jours)
 const stamp = at => { const t = Date.parse(at), n = Date.now(); return new Date(t && t <= n + 60000 && t >= n - 60 * 86400000 ? t : n).toISOString(); };
-const ach = require('./achievements')(db, { GRADES, DONE_SQL });
+// ---------- Notifications ----------
+function voieSnap(v) { const r = db.prepare('SELECT num FROM relais WHERE id = ?').get(v.relais_id); return { grade: v.grade, color: v.color, name: v.name, rel: r ? r.num : null }; }
+function notify(type, actorId, voieId, data) {
+  return db.prepare('INSERT INTO notifications(type, actor_id, voie_id, data, created_at) VALUES(?,?,?,?,?)').run(type, actorId, voieId || null, JSON.stringify(data), now()).lastInsertRowid;
+}
+// Les actions rapprochées d'un même membre sont regroupées (renouvellement du mur : « 6 voies ajoutées » plutôt que 6 notifications)
+function notifyMerged(type, actorId, voieId, item, windowMin = 30) {
+  const old = db.prepare('SELECT id, data FROM notifications WHERE type = ? AND actor_id = ? AND created_at >= ? ORDER BY id DESC LIMIT 1').get(type, actorId, new Date(Date.now() - windowMin * 60000).toISOString());
+  let data = { items: [item], n: 1 };
+  if (old) { const d = JSON.parse(old.data); data = { items: [...d.items, item].slice(-12), n: (d.n || d.items.length) + 1 }; db.prepare('DELETE FROM notifications WHERE id = ?').run(old.id); } // la version regroupée repasse en « non lue »
+  return notify(type, actorId, data.n === 1 ? voieId : null, data);
+}
+const lastRead = uid => { const r = db.prepare('SELECT last_id FROM notif_reads WHERE user_id = ?').get(uid); return r ? r.last_id : db.prepare('SELECT COALESCE(MAX(id), 0) m FROM notifications').get().m; };
+const unreadCount = uid => db.prepare('SELECT COUNT(*) n FROM notifications WHERE id > ? AND (actor_id IS NULL OR actor_id != ?)').get(lastRead(uid), uid).n; // ses propres actions ne la notifient pas
+const ach = require('./achievements')(db, { GRADES, DONE_SQL, notifyMerged });
 const champ = require('./championship')(db, { GRADES });
 champ.closeMonths();
-setInterval(() => { try { champ.closeMonths(); } catch (e) { console.error(e); } }, 3600 * 1000).unref(); // clôture automatique au changement de mois
+if (!db.prepare("SELECT 1 FROM meta WHERE key = 'notif_init'").get()) { // première mise en route des notifications : l'existant n'est pas notifié
+  db.prepare('SELECT id FROM users').all().forEach(u => ach.evaluate(u.id, true));
+  db.prepare("INSERT INTO meta(key, value) VALUES('notif_init', ?)").run(now());
+}
+db.prepare('INSERT OR IGNORE INTO notif_reads(user_id, last_id) SELECT id, (SELECT COALESCE(MAX(id), 0) FROM notifications) FROM users').run();
+const pruneNotifs = () => { db.prepare('DELETE FROM notifications WHERE created_at < ?').run(new Date(Date.now() - 60 * 86400000).toISOString()); db.prepare('DELETE FROM notifications WHERE id NOT IN (SELECT id FROM notifications ORDER BY id DESC LIMIT 1000)').run(); };
+pruneNotifs();
+setInterval(() => { try { pruneNotifs(); champ.closeMonths(); } catch (e) { console.error(e); } }, 3600 * 1000).unref(); // clôture automatique au changement de mois
 
 // Ouvreur d'une voie = utilisateur dont le pseudo correspond au champ « ouvreur » (le pseudo est pré-rempli à la création)
 function syncOpening(voieId, setter) {
@@ -245,6 +273,7 @@ app.post('/api/register', throttle, (req, res) => {
   const first = db.prepare('SELECT COUNT(*) n FROM users').get().n === 0; // le premier inscrit est administrateur
   const id = db.prepare('INSERT INTO users(pseudo, hash, role, created_at) VALUES(?,?,?,?)')
     .run(pseudo, bcrypt.hashSync(pw, 10), first ? 'admin' : 'user', now()).lastInsertRowid;
+  db.prepare('INSERT OR REPLACE INTO notif_reads(user_id, last_id) SELECT ?, COALESCE(MAX(id), 0) FROM notifications').run(id); // un nouveau membre ne voit pas l'ancien fil comme « non lu »
   setCookie(req, res, id);
   res.json({ user: userById.get(id) });
 });
@@ -322,7 +351,7 @@ app.get('/api/topo', auth, (req, res) => {
   const sessStyle = {};
   if (s) for (const r of db.prepare('SELECT voie_id, style FROM ascents WHERE session_id = ? AND voie_id IS NOT NULL ORDER BY id').all(s.id)) { if (r.style) sessStyle[r.voie_id] = r.style; else delete sessStyle[r.voie_id]; }
   const sess = s ? Object.fromEntries(db.prepare('SELECT voie_id, status FROM ascents WHERE session_id = ? AND voie_id IS NOT NULL ORDER BY id').all(s.id).map(r => [r.voie_id, r.status])) : {}; // statuts de la session en cours
-  res.json({ relais, my, sess, myStyle, sessStyle, tries, ach: ach.unseen(uid), champ: champ.unseen(uid), session: s ? { id: s.id } : null, total, limits: { photo: MAX_PHOTO_MB, video: MAX_VIDEO_MB } });
+  res.json({ relais, my, sess, myStyle, sessStyle, tries, unread: unreadCount(uid), ach: ach.unseen(uid), champ: champ.unseen(uid), session: s ? { id: s.id } : null, total, limits: { photo: MAX_PHOTO_MB, video: MAX_VIDEO_MB } });
 });
 
 app.post('/api/relais', auth, opener, (req, res) => {
@@ -349,6 +378,7 @@ app.put('/api/relais/:id', auth, opener, wrap((req, res) => { // changer le num�
 }));
 app.delete('/api/relais/:id', auth, opener, (req, res) => { // supprime aussi la photo du relais et les vidéos de ses voies
   const r = db.prepare('SELECT photo FROM relais WHERE id = ?').get(req.params.id);
+  db.prepare('SELECT * FROM voies WHERE relais_id = ?').all(req.params.id).forEach(v => notifyMerged('voie_deleted', req.user.id, null, voieSnap(v)));
   const files = [r && r.photo, ...db.prepare('SELECT f.file FROM videos f JOIN voies v ON v.id = f.voie_id WHERE v.relais_id = ?').all(req.params.id).map(x => x.file)];
   db.prepare('DELETE FROM relais WHERE id = ?').run(req.params.id);
   rmFiles(files);
@@ -367,6 +397,7 @@ app.post('/api/relais/:id/voies', auth, opener, (req, res) => {
   const id = db.prepare('INSERT INTO voies(relais_id, color, grade, name, setter, created_at) VALUES(?,?,?,?,?,?)')
     .run(req.params.id, c.color, c.grade, c.name, c.setter, now()).lastInsertRowid;
   syncOpening(id, c.setter);
+  notifyMerged('voie_added', req.user.id, id, { grade: c.grade, color: c.color, name: c.name, rel: db.prepare('SELECT num FROM relais WHERE id = ?').get(req.params.id).num });
   res.json({ id });
 });
 app.put('/api/voies/:id', auth, opener, (req, res) => {
@@ -381,11 +412,13 @@ app.put('/api/voies/:id', auth, opener, (req, res) => {
       db.prepare('DELETE FROM contests WHERE voie_id = ?').run(v.id);
     }
   })();
+  if (c.grade !== v.grade) notify('grade_changed', req.user.id, v.id, { from: v.grade, to: c.grade, color: c.color, name: c.name, rel: voieSnap(v).rel });
   res.json({ ok: true });
 });
 app.delete('/api/voies/:id', auth, opener, (req, res) => { // supprime ses vidéos ET la photo de son relais
   const v = voieById(req.params.id);
   if (!v) return res.status(404).json({ error: 'Voie introuvable' });
+  notifyMerged('voie_deleted', req.user.id, null, voieSnap(v)); // avant la suppression, pour garder cotation, couleur et relais
   const photo = db.prepare('SELECT photo FROM relais WHERE id = ?').get(v.relais_id);
   const files = [photo && photo.photo, ...db.prepare('SELECT file FROM videos WHERE voie_id = ?').all(v.id).map(x => x.file)];
   db.transaction(() => {
@@ -472,6 +505,8 @@ const doContest = db.transaction((uid, voieId, g) => {
   if (!cur || cur.grade !== g) { // re-cliquer sur sa propre proposition retire sa voix
     db.prepare('INSERT INTO contests(user_id, voie_id, grade) VALUES(?,?,?)').run(uid, v.id, g);
     db.prepare('DELETE FROM validations WHERE user_id = ? AND voie_id = ?').run(uid, v.id);
+    db.prepare("DELETE FROM notifications WHERE type = 'contest' AND actor_id = ? AND voie_id = ?").run(uid, v.id); // une seule notification par membre et par voie
+    notify('contest', uid, v.id, { ...voieSnap(v), proposed: g });
   }
 });
 const doComment = db.transaction((uid, voieId, text, at) => {
@@ -479,6 +514,7 @@ const doComment = db.transaction((uid, voieId, text, at) => {
   need(t, 'Commentaire vide');
   const v = getVoie(voieId);
   db.prepare('INSERT INTO comments(voie_id, user_id, text, created_at) VALUES(?,?,?,?)').run(v.id, uid, t, at);
+  notify('comment', uid, v.id, { ...voieSnap(v), text: t.slice(0, 100) });
 });
 const doSessionStart = db.transaction((uid, at) => { if (!activeSession(uid)) db.prepare('INSERT INTO sessions(user_id, started_at) VALUES(?,?)').run(uid, at); });
 const doSessionEnd = db.transaction((uid, at) => {
@@ -600,6 +636,7 @@ app.post('/api/voies/:id/videos', auth, uploadVideo, (req, res) => {
   if (!f) return res.status(400).json({ error: 'Aucun fichier reçu' });
   if (!voieById(req.params.id)) { rmFiles([f.filename]); return res.status(404).json({ error: 'Voie introuvable' }); }
   db.prepare('INSERT INTO videos(voie_id, user_id, file, created_at) VALUES(?,?,?,?)').run(req.params.id, req.user.id, f.filename, now());
+  notify('video', req.user.id, Number(req.params.id), voieSnap(voieById(req.params.id)));
   res.json({ ok: true });
 });
 app.delete('/api/videos/:id', auth, (req, res) => {
@@ -615,6 +652,22 @@ app.get('/media/:file', auth, (req, res) => {
   if (!/^[a-f0-9]{32}\.(jpg|png|webp|mp4|mov|webm)$/.test(req.params.file)) return res.status(404).end();
   res.sendFile(req.params.file, { root: UPLOAD_DIR, headers: { 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, max-age=86400' } },
     err => { if (err && !res.headersSent) res.status(404).end(); });
+});
+
+// ---------- Notifications ----------
+app.get('/api/notifications', auth, (req, res) => {
+  const uid = req.user.id, last = lastRead(uid);
+  const items = db.prepare(`SELECT n.id, n.type, n.data, n.created_at, n.voie_id, u.pseudo actor, v.grade vg, v.color vc, r.num vrel FROM notifications n
+    LEFT JOIN users u ON u.id = n.actor_id LEFT JOIN voies v ON v.id = n.voie_id LEFT JOIN relais r ON r.id = v.relais_id
+    WHERE n.actor_id IS NULL OR n.actor_id != ? ORDER BY n.id DESC LIMIT 50`).all(uid)
+    .map(x => ({ id: x.id, type: x.type, actor: x.actor, data: JSON.parse(x.data), created_at: x.created_at, unread: x.id > last,
+      voie: x.voie_id ? { id: x.voie_id, grade: x.vg, color: x.vc, rel: x.vrel } : null })); // voie vivante : on affiche ses données à jour
+  res.json({ items, unread: unreadCount(uid) });
+});
+app.get('/api/notifications/count', auth, (req, res) => res.json({ unread: unreadCount(req.user.id) }));
+app.post('/api/notifications/read', auth, (req, res) => {
+  db.prepare('INSERT OR REPLACE INTO notif_reads(user_id, last_id) SELECT ?, COALESCE(MAX(id), 0) FROM notifications').run(req.user.id);
+  res.json({ ok: true });
 });
 
 // ---------- Championnat mensuel ----------
