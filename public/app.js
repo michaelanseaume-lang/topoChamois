@@ -10,7 +10,7 @@ const styShort = { tete: 'tête', moulinette: 'moulinette' };
 const SRANK = { tete: 2, moulinette: 1 }; // à statut égal, l'en-tête passe avant la moulinette
 const DONE = ['avue', 'flash', 'apres'];
 const ROLES = [['user', 'Grimpeur'], ['opener', 'Ouvreur'], ['admin', 'Admin']];
-const S = { notifOpen: false, notifItems: null, notifNew: new Set(), relEdit: null, focus: null, sector: 'all', map: null, monthOpen: {}, offline: false, pending: 0, pendV: new Set(), missing: false, user: null, tab: 'topo', open: null, draft: null, admin: false, auth: 'in', err: '', topo: null, profile: null, club: null, members: null, comments: [], videos: [], zoom: null, ach: null, newAch: null, clubTab: 'champ', fl: [], champ: null, hall: null, newChamp: null };
+const S = { bubble: null, notifOpen: false, notifItems: null, notifNew: new Set(), relEdit: null, focus: null, sector: 'all', map: null, monthOpen: {}, offline: false, pending: 0, pendV: new Set(), missing: false, user: null, tab: 'topo', open: null, draft: null, admin: false, auth: 'in', err: '', topo: null, profile: null, club: null, members: null, comments: [], videos: [], zoom: null, ach: null, newAch: null, clubTab: 'champ', fl: [], champ: null, hall: null, newChamp: null };
 
 const e = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const ci = g => GR.indexOf(g);
@@ -107,15 +107,15 @@ function applyLocal(a) {
       if (v.vme) { v.vme = false; v.validations = Math.max(0, v.validations - 1); }
       else {
         v.vme = true; v.validations++;
-        const c = v.contests.find(x => x.me); if (c) { c.me = false; c.n--; }
+        const c = v.contests.find(x => x.me); if (c) { c.me = false; c.n--; c.voters = (c.voters || []).filter(p => p !== S.user.pseudo); }
       }
       v.contests = v.contests.filter(x => x.n > 0); break;
     case 'contest': {
       const cur = v.contests.find(x => x.me);
-      if (cur) { cur.me = false; cur.n--; }
+      if (cur) { cur.me = false; cur.n--; cur.voters = (cur.voters || []).filter(p => p !== S.user.pseudo); }
       if (!cur || cur.grade !== a.grade) {
-        let c = v.contests.find(x => x.grade === a.grade); if (!c) { c = { grade: a.grade, n: 0, me: false }; v.contests.push(c); }
-        c.n++; c.me = true; if (v.vme) { v.vme = false; v.validations = Math.max(0, v.validations - 1); }
+        let c = v.contests.find(x => x.grade === a.grade); if (!c) { c = { grade: a.grade, n: 0, me: false, voters: [] }; v.contests.push(c); }
+        c.n++; c.me = true; c.voters = [...(c.voters || []), S.user.pseudo].sort((x, y) => x.localeCompare(y, 'fr')); if (v.vme) { v.vme = false; v.validations = Math.max(0, v.validations - 1); }
       }
       v.contests = v.contests.filter(x => x.n > 0); break;
     }
@@ -233,7 +233,7 @@ function wheel(sel) {
 
 function voieRow(v) {
   const m = stOf(v.id);
-  return `<button class="v${S.focus === v.id ? ' hl' : ''}" data-act="open" data-v="${v.id}"><span class="dot" style="background:${COL[v.color]}"></span><b>${v.grade}</b><span class="n">${e(v.name || v.color[0].toUpperCase() + v.color.slice(1))}${v.setter ? ' · ' + e(v.setter) : ''}${v.videos ? ' · 🎥 ' + v.videos : ''}</span><span class="pts" title="Points de la voie">${S.pendV.has(v.id) ? '⏳' : v.scored ? '✓' : '⭐ ' + v.pts}</span>${m ? `<span class="st ${m}">${lbl(m)}${styOf(v.id) ? ' · ' + styShort[styOf(v.id)] : ''}</span>` : `<span class="mut">${v.pct}%</span>`}</button>`;
+  return `<button class="v${S.focus === v.id ? ' hl' : ''}" data-act="open" data-v="${v.id}"><span class="dot" style="background:${COL[v.color]}"></span><b>${v.grade}</b><span class="n">${e(v.name || v.color[0].toUpperCase() + v.color.slice(1))}${v.setter ? ' · ' + e(v.setter) : ''}${v.grade === 'NC' ? ` · ${votesN(v)} vote${votesN(v) > 1 ? 's' : ''}` : ''}${v.videos ? ' · 🎥 ' + v.videos : ''}</span><span class="pts" title="Points de la voie">${S.pendV.has(v.id) ? '⏳' : v.scored ? '✓' : '⭐ ' + v.pts}</span>${m ? `<span class="st ${m}">${lbl(m)}${styOf(v.id) ? ' · ' + styShort[styOf(v.id)] : ''}</span>` : `<span class="mut">${v.pct}%</span>`}</button>`;
 }
 
 function photoBlock(r) {
@@ -250,6 +250,8 @@ function sessionBar() {
 
 // ---- Carte du mur (vue du dessus) : chaque secteur regroupe 3 relais (secteur 1 = relais 1 à 3, secteur 2 = relais 4 à 6…) ----
 const sectorOf = num => Math.ceil(num / 3);
+const lvlOf = g => (g === 'NC' ? 'NC' : g[0]); // niveau de filtre d'une voie (NC = voie non cotée)
+const votesN = v => v.contests.reduce((a, c) => a + c.n, 0);
 async function loadMap() { // lit public/carteMur.svg : seuls les tracés (attribut d) sont repris, le reste du fichier est ignoré
   try {
     const doc = new DOMParser().parseFromString(await (await fetch('/carteMur.svg')).text(), 'image/svg+xml');
@@ -291,9 +293,9 @@ function sectorTitle() {
 function topo() {
   const lv = S.fl, sel = S.sector;
   const inSector = r => sel === 'all' || (typeof sel === 'number' && sectorOf(r.num) === sel); // par défaut (aucun secteur choisi), aucun relais n'est affiché
-  const rs = S.topo.relais.filter(inSector).map(r => ({ ...r, voies: lv.length ? r.voies.filter(v => lv.includes(v.grade[0])) : r.voies })).filter(r => !lv.length || r.voies.length);
+  const rs = S.topo.relais.filter(inSector).map(r => ({ ...r, voies: lv.length ? r.voies.filter(v => lv.includes(lvlOf(v.grade))) : r.voies })).filter(r => !lv.length || r.voies.length);
   const emptyMsg = !S.topo.relais.length ? 'Le mur est vide.' + (isOpener() ? ' Activez le mode ouvreur pour ajouter un relais.' : '') : !S.topo.relais.some(inSector) ? 'Aucun relais dans ce secteur pour le moment.' : 'Aucune voie dans ces niveaux.';
-  return `${sessionBar()}${mapBox()}<div class="bar" role="group" aria-label="Filtrer par niveau"><button class="chip ${lv.length ? '' : 'on'}" data-act="fl" data-v="">Tous</button>${['4', '5', '6', '7', '8'].map(n => `<button class="chip ${lv.includes(n) ? 'on' : ''}" data-act="fl" data-v="${n}" aria-pressed="${lv.includes(n)}">${n}</button>`).join('')}${canEdit() ? `<button class="btn" style="margin-left:auto" data-act="addrel">+ Relais</button>` : ''}</div>
+  return `${sessionBar()}${mapBox()}<div class="bar" role="group" aria-label="Filtrer par niveau"><button class="chip ${lv.length ? '' : 'on'}" data-act="fl" data-v="">Tous</button>${['4', '5', '6', '7', '8', 'NC'].map(n => `<button class="chip ${lv.includes(n) ? 'on' : ''}" data-act="fl" data-v="${n}" aria-pressed="${lv.includes(n)}">${n}</button>`).join('')}${canEdit() ? `<button class="btn" style="margin-left:auto" data-act="addrel">+ Relais</button>` : ''}</div>
   ${sectorTitle()}<div class="grid">${rs.map(r => `<section class="rel"><header><h3>Relais ${r.num}</h3>${canEdit() ? `<button class="chip" data-act="editrel" data-v="${r.id}" data-n="${r.num}" aria-label="Modifier le numéro du relais ${r.num}">✏️ N°</button><button class="btn del" style="padding:4px 10px;font-size:12px" data-act="delrel" data-v="${r.id}">Supprimer</button>` : ''}</header>${photoBlock(r)}${r.voies.map(voieRow).join('') || '<p class="mut" style="padding:0 14px">Aucune voie.</p>'}${canEdit() ? `<button class="add" data-act="addvoie" data-v="${r.id}">+ Ajouter une voie</button>` : ''}</section>`).join('')}</div>${rs.length || sel === null ? '' : `<p class="mut">${emptyMsg}</p>`}`;
 }
 
@@ -304,17 +306,17 @@ function sheet() {
   const m = stOf(v.id), inSess = !!S.topo.session, best = S.topo.my[v.id], sty = styOf(v.id), bestSty = (S.topo.myStyle || {})[v.id];
   const rel = v.rel;
   const body = d
-    ? `<div class="sb"><h3>${d.id ? 'Modifier la voie' : 'Nouvelle voie'}</h3>${wheel(d.color)}<select id="egrade">${GR.map(c => `<option ${c === d.grade ? 'selected' : ''}>${c}</option>`).join('')}</select><div class="row" style="margin-top:8px"><input type="text" id="ename" placeholder="Nom de la voie (facultatif)" maxlength="40" value="${e(d.name)}"><input type="text" id="esetter" placeholder="Ouvreur" maxlength="30" value="${e(d.setter)}"></div><div class="row" style="margin-top:10px"><button class="btn" data-act="saveedit">Enregistrer</button><button class="btn sec" data-act="canceledit">Annuler</button>${d.id ? `<button class="btn del" data-act="delvoie" style="margin-left:auto">Supprimer</button>` : ''}</div></div>`
+    ? `<div class="sb"><h3>${d.id ? 'Modifier la voie' : 'Nouvelle voie'}</h3>${wheel(d.color)}<select id="egrade" aria-label="Cotation"><option value="NC" ${d.grade === 'NC' ? 'selected' : ''}>Non cotée (le club vote)</option>${GR.map(c => `<option ${c === d.grade ? 'selected' : ''}>${c}</option>`).join('')}</select><div class="row" style="margin-top:8px"><input type="text" id="ename" placeholder="Nom de la voie (facultatif)" maxlength="40" value="${e(d.name)}"><input type="text" id="esetter" placeholder="Ouvreur" maxlength="30" value="${e(d.setter)}"></div><div class="row" style="margin-top:10px"><button class="btn" data-act="saveedit">Enregistrer</button><button class="btn sec" data-act="canceledit">Annuler</button>${d.id ? `<button class="btn del" data-act="delvoie" style="margin-left:auto">Supprimer</button>` : ''}</div></div>`
     : `<div class="sb"><div class="row" style="align-items:center"><span class="mut" style="flex:1">Ouverte par <b style="color:var(--ink)">${e(v.setter || '—')}</b></span>${canEdit() ? `<button class="btn sec" data-act="edit">Modifier</button>` : ''}</div></div>
   <div class="sb"><h3>${inSess ? 'Statut de cette session' : 'Mon meilleur statut'}</h3>${inSess && best ? `<p class="mut" style="margin:0 0 8px">Meilleur statut enregistré : <b style="color:var(--ink)">${lbl(best)}${bestSty ? ' (' + styShort[bestSty] + ')' : ''}</b>. Il ne baisse jamais, même après une chute.</p>` : ''}<div class="sts">${(inSess ? SST : ST).map(s => `<button class="chip ${m === s[0] ? 'on' : ''}" data-act="stat" data-v="${s[0]}">${s[1]}</button>`).join('')}</div>${m ? `<div class="sts" style="margin-top:8px;align-items:center" role="group" aria-label="Style de grimpe"><span class="mut">Style :</span>${STY.map(([k, l]) => `<button class="chip ${sty === k ? 'on' : ''}" data-act="style" data-v="${k}" aria-pressed="${sty === k}">${l}</button>`).join('')}</div>` : ''}${!inSess ? '<p class="mut" style="margin:8px 0 0">Démarrer une nouvelle session. <button class="chip" data-act="startsess">▶ démarrer une session</button></p>' : ''}${S.pendV.has(v.id) ? '<p class="mut" style="margin:8px 0 0">⏳ Enregistré sur le téléphone, en attente de synchronisation.</p>' : ''}${['travail', 'apres', 'chute'].includes(m) ? `<div class="row" style="align-items:center;margin-top:8px"><span class="mut" style="flex:1">Essais : <b style="color:var(--ink)">${S.topo.tries[v.id] || 0}</b></span><button class="chip" data-act="tries" data-v="-1" aria-label="Un essai de moins">−</button><button class="chip" data-act="tries" data-v="1">+1 essai</button></div>` : ''}${S.topo.session ? `<p class="mut" style="margin:8px 0 0">Session en cours : ce statut ne vaut que pour aujourd’hui.${DONE.includes(m) ? ` <button class="chip" data-act="repeat">+ Refaite pendant la session</button>` : ''}</p>` : ''}</div>
   <div class="sb"><h3>Réussite du club</h3><div class="meter"><i style="width:${v.pct}%"></i></div><span class="mut">${v.pct} % des grimpeurs ont réalisé cette voie</span></div>
   <div class="sb"><h3>Points du championnat</h3>${v.scored ? '<p class="mut" style="margin:0">Déjà marquée aujourd’hui ✓ — elle rapportera de nouveau des points dans une prochaine session (une fois par jour).</p>' : `<p style="margin:0"><b>${v.pts} pts</b> <span class="mut">· base ${v.base} × ${String(v.coef).replace('.', ',')} (${v.climbers} réussite${v.climbers > 1 ? 's' : ''}) · +20 % si réussie du premier coup · points à chaque nouvelle session</span></p>`}</div>
-  <div class="sb"><h3>Cotation</h3><button class="chip ${v.vme ? 'on' : ''}" data-act="valid">✓ Cotation validée · ${v.validations}</button></div>
-  <div class="sb"><h3>Cotation contestée ?</h3>${v.contests.map(c => `<div class="row" style="align-items:center;margin-bottom:6px"><span style="flex:1"><b>${c.grade}</b> <span class="mut">· ${c.n} pers.</span></span><button class="chip ${c.me ? 'on' : ''}" data-act="vote" data-v="${c.grade}">D’accord</button></div>`).join('')}<div class="row" style="margin-top:8px"><select id="pcot">${GR.filter(c => c !== v.grade).map(c => `<option>${c}</option>`).join('')}</select><button class="btn sec" style="white-space:nowrap" data-act="contest">Proposer</button></div></div>
+  ${v.grade === 'NC' ? votePanel(v) : `<div class="sb"><h3>Cotation</h3><button class="chip ${v.vme ? 'on' : ''}" data-act="valid">✓ Cotation validée · ${v.validations}</button></div>
+  <div class="sb"><h3>Cotation contestée ?</h3>${v.contests.map(c => `<div class="row" style="align-items:center;margin-bottom:6px"><span style="flex:1"><b>${c.grade}</b> <span class="mut">· ${c.n} pers.</span></span><button class="chip ${c.me ? 'on' : ''}" data-act="vote" data-v="${c.grade}">D’accord</button></div>`).join('')}<div class="row" style="margin-top:8px"><select id="pcot">${GR.filter(c => c !== v.grade).map(c => `<option>${c}</option>`).join('')}</select><button class="btn sec" style="white-space:nowrap" data-act="contest">Proposer</button></div></div>`}
   <div class="sb"><h3>Vidéos</h3>${S.videos.map(x => `<div style="margin-bottom:12px"><video controls playsinline preload="metadata" src="${x.url}" style="width:100%;max-height:60vh;border-radius:10px;background:#000"></video><div class="row" style="align-items:center"><span class="mut" style="flex:1">${e(x.pseudo)} · ${new Date(x.created_at).toLocaleDateString('fr-FR')}</span>${x.mine || isOpener() ? `<button class="chip" data-act="delvideo" data-v="${x.id}">Supprimer</button>` : ''}</div></div>`).join('') || '<p class="mut">Aucune vidéo pour cette voie.</p>'}${S.offline ? '<p class="mut">Les vidéos nécessitent une connexion.</p>' : ''}<label class="chip">🎥 Ajouter une vidéo de ma réalisation<input type="file" accept="video/*" class="vh" data-up="video" data-id="${v.id}"></label></div>
   <div class="sb"><h3>Commentaires</h3>${S.comments.map(c => `<p class="cm"><b>${e(c.pseudo)}</b> <small>${new Date(c.created_at).toLocaleDateString('fr-FR')}</small>${c.mine || S.user.role === 'admin' ? ` <button class="chip" style="padding:1px 8px;font-size:12px" data-act="delcomment" data-v="${c.id}">Supprimer</button>` : ''}<br>${e(c.text)}</p>`).join('') || '<p class="mut">Aucun commentaire. Donnez votre bêta.</p>'}<div class="row"><input type="text" id="cm" placeholder="Votre commentaire" maxlength="500"><button class="btn" data-act="comment">Publier</button></div></div>`;
   return `<div class="ov" data-act="close"><div class="sheet" role="dialog" aria-label="Voie">
-  <div class="sh" style="background:${COL[v.color]};color:${fg(v.color)}"><div style="flex:1"><div style="opacity:.8">Relais ${rel}</div><h2>${v.grade}</h2><div>${e(v.name || 'Voie sans nom')}</div></div><button class="pill" style="color:inherit;border-color:currentColor" data-act="close">Fermer</button></div>${body}</div></div>`;
+  <div class="sh" style="background:${COL[v.color]};color:${fg(v.color)}"><div style="flex:1"><div style="opacity:.8">Relais ${rel}</div><h2>${v.grade}</h2><div>${e(v.name || 'Voie sans nom')}${v.grade === 'NC' ? ' · voie non cotée' : ''}</div></div><button class="pill" style="color:inherit;border-color:currentColor" data-act="close">Fermer</button></div>${body}</div></div>`;
 }
 
 function sessionChips(list) { // chaque voie indique son relais et renvoie vers la voie dans le topo (plusieurs voies peuvent avoir la même couleur et la même cotation)
@@ -476,7 +478,7 @@ function ago(iso) {
 function notifText(n) {
   const who = `<b>${e(n.actor || 'Un membre')}</b>`, d = n.data, cur = n.voie ? { ...d, ...n.voie } : d; // voie encore au topo : cotation, couleur et relais à jour
   const dot = c => `<span class="dot" style="width:11px;height:11px;vertical-align:-1px;background:${COL[c] || '#999'}"></span>`;
-  const vd = x => `<b>${e(x.grade)}</b> ${dot(x.color)} <span class="mut">relais ${x.rel ?? '?'}</span>`;
+  const vd = x => `<b>${x.grade === 'NC' ? 'non cotée' : e(x.grade)}</b> ${dot(x.color)} <span class="mut">relais ${x.rel ?? '?'}</span>`;
   const list = a => [...new Set(a)].join(', ');
   switch (n.type) {
     case 'voie_added': case 'voie_deleted': {
@@ -487,7 +489,7 @@ function notifText(n) {
     case 'comment': return `${who} a commenté la voie ${vd(cur)} : « ${e(d.text)} »`;
     case 'video': return `${who} a ajouté une vidéo sur la voie ${vd(cur)}`;
     case 'contest': return `${who} conteste la cotation de la voie ${vd(cur)} et propose <b>${e(d.proposed)}</b>`;
-    case 'grade_changed': return `${who} a changé la cotation de la voie ${dot(cur.color)} <span class="mut">relais ${cur.rel ?? '?'}</span> : <b>${e(d.from)}</b> → <b>${e(d.to)}</b>`;
+    case 'grade_changed': if (d.from === 'NC') return `${who} a fixé la cotation de la voie ${dot(cur.color)} <span class="mut">relais ${cur.rel ?? '?'}</span> : <b>${e(d.to)}</b>`; return `${who} a changé la cotation de la voie ${dot(cur.color)} <span class="mut">relais ${cur.rel ?? '?'}</span> : <b>${e(d.from)}</b> → <b>${e(d.to)}</b>`;
     case 'trophy': { const m = MEDAL_TXT[d.medal] || ['🏆', '']; return `${who} a remporté la médaille ${m[1]} ${m[0]} du championnat de ${e(periodLabel(d.period))} <span class="mut">(${d.points} pts)</span>`; }
     case 'achievement': {
       const items = d.items || [d], cnt = d.n || items.length;
@@ -532,6 +534,15 @@ async function goToVoie(vid, openSheet) { // affiche la voie dans le topo, avec 
   const row = document.querySelector(`.v[data-act="open"][data-v="${vid}"]`); if (row) row.scrollIntoView({ block: 'center', behavior: 'smooth' });
   setTimeout(() => { if (S.focus === vid) S.focus = null; const r = document.querySelector(`.v[data-v="${vid}"]`); if (r) r.classList.remove('hl'); }, 3500);
   load().catch(er => console.warn(er));
+}
+
+function votePanel(v) { // voie non cotée : chaque inscrit propose une cotation ; un clic sur « 6b : 3 votes » montre qui a voté 6b
+  const list = [...v.contests].sort((a, b) => b.n - a.n || ci(a.grade) - ci(b.grade)), total = votesN(v);
+  const lead = list.length ? list.filter(c => c.n === list[0].n).map(c => c.grade) : [];
+  return `<div class="sb"><h3>Voie non cotée — votez pour sa cotation</h3><p class="mut" style="margin:0 0 8px">${total ? `${total} vote${total > 1 ? 's' : ''} · en tête : <b style="color:var(--ink)">${lead.join(' / ')}</b>` : 'Aucun vote pour le moment : proposez la cotation qui vous semble juste.'}</p>${list.map(c => {
+    const open = S.bubble && S.bubble.vid === v.id && S.bubble.grade === c.grade;
+    return `<div class="row" style="align-items:center;margin-bottom:6px"><button class="chip ${open ? 'on' : ''}" data-act="voters" data-v="${c.grade}" aria-expanded="${open}">${c.grade} : ${c.n} vote${c.n > 1 ? 's' : ''}</button><span style="flex:1"></span>${canEdit() ? `<button class="chip" data-act="adopt" data-v="${c.grade}" title="Fixer la cotation de la voie">Retenir</button>` : ''}<button class="chip ${c.me ? 'on' : ''}" data-act="vote" data-v="${c.grade}">${c.me ? '✓ Mon vote' : 'Voter ' + c.grade}</button></div>${open ? `<div class="bubble" role="status">Ont voté <b>${e(c.grade)}</b> : ${(c.voters || []).map(e).join(', ') || '—'}</div>` : ''}`;
+  }).join('')}<div class="row" style="margin-top:8px"><select id="pcot" aria-label="Ma cotation">${GR.map(g => `<option>${g}</option>`).join('')}</select><button class="btn sec" style="white-space:nowrap" data-act="contest">Voter</button></div><p class="mut" style="margin:8px 0 0">Un seul vote par personne, modifiable. Tant que la voie n’est pas cotée, ses points se calculent avec la cotation la plus votée.</p></div>`;
 }
 
 function relModal() {
@@ -581,6 +592,12 @@ document.addEventListener('click', async ev => {
     if (a === 'ackach') { S.newAch = null; render(); await api('POST', '/api/achievements/seen'); return; }
     if (a === 'tries') return await act({ type: 'tries', voieId: id, tries: Math.max(0, (S.topo.tries[id] || 0) + Number(v)) });
     if (a === 'mon') { S.monthOpen[v] = t.getAttribute('aria-expanded') !== 'true'; return render(); }
+    if (a === 'voters') { S.bubble = S.bubble && S.bubble.vid === id && S.bubble.grade === v ? null : { vid: id, grade: v }; return render(); }
+    if (a === 'adopt') { // ouvreur : retenir une cotation votée (efface les votes)
+      const c = findV(id);
+      if (!confirm(`Fixer la cotation de cette voie à ${v} ? Les votes seront effacés.`)) return;
+      await api('PUT', `/api/voies/${id}`, { color: c.color, grade: v, name: c.name, setter: c.setter }); return await load();
+    }
     if (a === 'style') return await act({ type: 'style', voieId: id, style: styOf(id) === v ? null : v });
     if (a === 'savepseudo') {
       const d = await api('PUT', '/api/me/pseudo', { pseudo: val('newpseudo') });

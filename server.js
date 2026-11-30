@@ -333,13 +333,18 @@ app.get('/api/topo', auth, (req, res) => {
   const myDone = new Set(db.prepare('SELECT DISTINCT voie_id FROM climbs WHERE user_id = ? AND voie_id IS NOT NULL').all(uid).map(r => r.voie_id)), scored = champ.scoredSet(uid);
   const myVals = new Set(db.prepare('SELECT voie_id FROM validations WHERE user_id = ?').all(uid).map(r => r.voie_id));
   const contests = {};
-  db.prepare('SELECT voie_id, grade, COUNT(*) n, SUM(user_id = ?) me FROM contests GROUP BY voie_id, grade ORDER BY n DESC').all(uid)
-    .forEach(r => (contests[r.voie_id] ||= []).push({ grade: r.grade, n: r.n, me: !!r.me }));
+  db.prepare("SELECT c.voie_id, c.grade, COUNT(*) n, SUM(c.user_id = ?) me, GROUP_CONCAT(u.pseudo, ',') voters FROM contests c JOIN users u ON u.id = c.user_id GROUP BY c.voie_id, c.grade ORDER BY n DESC, c.grade").all(uid)
+    .forEach(r => (contests[r.voie_id] ||= []).push({ grade: r.grade, n: r.n, me: !!r.me, voters: r.voters.split(',').sort((a, b) => a.localeCompare(b, 'fr')) })); // voters : pseudos de ceux qui ont voté cette cotation
+  const lead = list => { // cotation la plus votée (à égalité : la plus basse)
+    if (!list || !list.length) return null;
+    const max = Math.max(...list.map(c => c.n));
+    return list.filter(c => c.n === max).sort((a, b) => gi(a.grade) - gi(b.grade))[0].grade;
+  };
   const voies = {};
   db.prepare('SELECT * FROM voies ORDER BY id').all().forEach(v => (voies[v.relais_id] ||= []).push({
     id: v.id, color: v.color, grade: v.grade, name: v.name, setter: v.setter,
     pct: total ? Math.round((done[v.id] || 0) / total * 100) : 0,
-    validations: vals[v.id] || 0, videos: vids[v.id] || 0, ...champ.valueInfo(v.grade, (clm[v.id] || 0) - (myDone.has(v.id) ? 1 : 0)), scored: scored.has(v.id), vme: myVals.has(v.id), contests: contests[v.id] || []
+    validations: vals[v.id] || 0, videos: vids[v.id] || 0, ...champ.valueInfo(v.grade === 'NC' ? lead(contests[v.id]) || 'NC' : v.grade, (clm[v.id] || 0) - (myDone.has(v.id) ? 1 : 0)), scored: scored.has(v.id), vme: myVals.has(v.id), contests: contests[v.id] || []
   }));
   const relais = db.prepare('SELECT * FROM relais ORDER BY num').all().map(r => ({
     id: r.id, num: r.num, voies: voies[r.id] || [],
@@ -386,7 +391,7 @@ app.delete('/api/relais/:id', auth, opener, (req, res) => { // supprime aussi la
 });
 
 function cleanVoie(b) {
-  const color = COLORS.includes(b.color) ? b.color : null, grade = GRADES.includes(b.grade) ? b.grade : null;
+  const color = COLORS.includes(b.color) ? b.color : null, grade = (b.grade === 'NC' || GRADES.includes(b.grade)) ? b.grade : null; // « NC » = voie non cotée
   if (!color || !grade) return null;
   return { color, grade, name: String(b.name || '').trim().slice(0, 40), setter: String(b.setter || '').trim().slice(0, 30) };
 }
@@ -407,9 +412,13 @@ app.put('/api/voies/:id', auth, opener, (req, res) => {
   db.transaction(() => {
     db.prepare('UPDATE voies SET color=?, grade=?, name=?, setter=? WHERE id=?').run(c.color, c.grade, c.name, c.setter, v.id);
     syncOpening(v.id, c.setter);
-    if (c.grade !== v.grade) { // la cotation a changé : on repart de zéro côté validations / contestations
+    if (c.grade !== v.grade) { // la cotation a changé : on repart de zéro côté validations / contestations (et votes d'une voie non cotée)
       db.prepare('DELETE FROM validations WHERE voie_id = ?').run(v.id);
       db.prepare('DELETE FROM contests WHERE voie_id = ?').run(v.id);
+      if (v.grade === 'NC') { // la voie vient d'être cotée : les réussites déjà enregistrées prennent sa cotation
+        db.prepare("UPDATE climbs SET grade = ? WHERE voie_id = ? AND grade = 'NC'").run(c.grade, v.id);
+        db.prepare("UPDATE ascents SET grade = ? WHERE voie_id = ? AND grade = 'NC'").run(c.grade, v.id);
+      }
     }
   })();
   if (c.grade !== v.grade) notify('grade_changed', req.user.id, v.id, { from: v.grade, to: c.grade, color: c.color, name: c.name, rel: voieSnap(v).rel });
@@ -490,6 +499,7 @@ const doStyle = db.transaction((uid, voieId, style) => { // en tête / en moulin
 });
 const doValidate = db.transaction((uid, voieId) => { // une seule voix par personne : validation OU contestation
   const v = getVoie(voieId);
+  need(v.grade !== 'NC', 'Voie non cotée : votez pour sa cotation');
   if (db.prepare('SELECT 1 FROM validations WHERE user_id = ? AND voie_id = ?').get(uid, v.id))
     db.prepare('DELETE FROM validations WHERE user_id = ? AND voie_id = ?').run(uid, v.id);
   else {
@@ -499,14 +509,17 @@ const doValidate = db.transaction((uid, voieId) => { // une seule voix par perso
 });
 const doContest = db.transaction((uid, voieId, g) => {
   const v = getVoie(voieId);
-  need(GRADES.includes(g) && g !== v.grade, 'Cotation proposée invalide');
+  const unrated = v.grade === 'NC'; // voie non cotée : la contestation devient un vote pour la cotation
+  need(GRADES.includes(g) && (unrated || g !== v.grade), 'Cotation proposée invalide');
   const cur = db.prepare('SELECT grade FROM contests WHERE user_id = ? AND voie_id = ?').get(uid, v.id);
   db.prepare('DELETE FROM contests WHERE user_id = ? AND voie_id = ?').run(uid, v.id);
   if (!cur || cur.grade !== g) { // re-cliquer sur sa propre proposition retire sa voix
     db.prepare('INSERT INTO contests(user_id, voie_id, grade) VALUES(?,?,?)').run(uid, v.id, g);
     db.prepare('DELETE FROM validations WHERE user_id = ? AND voie_id = ?').run(uid, v.id);
-    db.prepare("DELETE FROM notifications WHERE type = 'contest' AND actor_id = ? AND voie_id = ?").run(uid, v.id); // une seule notification par membre et par voie
-    notify('contest', uid, v.id, { ...voieSnap(v), proposed: g });
+    if (!unrated) { // les votes sur une voie non cotée ne notifient pas le club (ce serait trop bavard)
+      db.prepare("DELETE FROM notifications WHERE type = 'contest' AND actor_id = ? AND voie_id = ?").run(uid, v.id); // une seule notification par membre et par voie
+      notify('contest', uid, v.id, { ...voieSnap(v), proposed: g });
+    }
   }
 });
 const doComment = db.transaction((uid, voieId, text, at) => {
@@ -719,7 +732,7 @@ app.get('/api/club', auth, (_req, res) => {
   const nV = db.prepare('SELECT COUNT(*) n FROM voies').get().n;
   const nDone = db.prepare(`SELECT COUNT(*) n FROM statuses WHERE status IN (${DONE_SQL})`).get().n;
   const doneBy = Object.fromEntries(db.prepare(`SELECT voie_id k, COUNT(*) n FROM statuses WHERE status IN (${DONE_SQL}) GROUP BY voie_id`).all().map(r => [r.k, r.n]));
-  const hard = db.prepare('SELECT v.id, v.grade, v.color, r.num rel FROM voies v JOIN relais r ON r.id = v.relais_id').all()
+  const hard = db.prepare("SELECT v.id, v.grade, v.color, r.num rel FROM voies v JOIN relais r ON r.id = v.relais_id WHERE v.grade != 'NC'").all()
     .sort((a, b) => gi(b.grade) - gi(a.grade)).slice(0, 5)
     .map(v => ({ ...v, pct: users.length ? Math.round((doneBy[v.id] || 0) / users.length * 100) : 0 }));
   res.json({ users, hard, voies: nV, avg: nV && users.length ? Math.round(nDone / (nV * users.length) * 100) : 0 });

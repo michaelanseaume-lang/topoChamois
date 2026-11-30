@@ -100,7 +100,7 @@ module.exports = function (db, { GRADES, DONE_SQL, notifyMerged }) {
       perfectRelais: one(`SELECT COUNT(*) FROM relais r WHERE (SELECT COUNT(*) FROM voies v WHERE v.relais_id = r.id) >= 2
         AND NOT EXISTS (SELECT 1 FROM voies v WHERE v.relais_id = r.id AND NOT EXISTS
           (SELECT 1 FROM statuses s WHERE s.user_id = ? AND s.voie_id = v.id AND s.status IN (${DONE_SQL})))`, uid),
-      colors: new Set(cl.map(r => r.color)).size, grades: new Set(cl.map(r => r.grade)).size,
+      colors: new Set(cl.map(r => r.color)).size, grades: new Set(cl.map(r => r.grade).filter(g => g !== 'NC')).size,
       firstTry: cl.filter(r => r.status === 'avue' || r.status === 'flash').length, flashes: cl.filter(r => r.status === 'flash').length,
       persevere: one(`SELECT COUNT(*) FROM statuses s JOIN voie_tries t ON t.user_id = s.user_id AND t.voie_id = s.voie_id
         WHERE s.user_id = ? AND s.status IN (${DONE_SQL}) AND t.n >= 10`, uid),

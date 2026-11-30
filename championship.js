@@ -12,6 +12,7 @@ module.exports = function (db, { GRADES }) {
 
   // ---- Valeur d'une voie : points de base (cotation) × coefficient de popularité ----
   function base(grade) {
+    if (!GRADES.includes(grade)) return 20; // voie non cotée sans vote : 20 pts de base en attendant
     const n = Number(grade[0]), l = grade[1];
     if (n <= 4) return 10;
     if (n === 5) return 20;
@@ -22,6 +23,13 @@ module.exports = function (db, { GRADES }) {
   const coef = n => n <= 2 ? 2 : n <= 5 ? 1.5 : n <= 10 ? 1.2 : n <= 20 ? 1 : n <= 50 ? 0.75 : n <= 100 ? 0.5 : 0.25;
   // `others` = nombre de membres différents (hors soi) ayant déjà réussi la voie : les répétitions ne comptent pas
   function valueInfo(grade, others) { const b = base(grade), c = coef(others); return { base: b, coef: c, climbers: others, pts: Math.max(FLOOR, Math.round(b * c)) }; }
+
+  // Voie non cotée : on compte avec la cotation la plus votée (à égalité, la plus basse)
+  const provisional = v => {
+    if (v.grade !== 'NC') return v.grade;
+    const r = db.prepare('SELECT grade, COUNT(*) n FROM contests WHERE voie_id = ? GROUP BY grade').all(v.id).sort((a, b) => b.n - a.n || gi(a.grade) - gi(b.grade));
+    return r.length ? r[0].grade : 'NC';
+  };
 
   // ---- Journal des points (chaque attribution est figée : la valeur de la voie peut baisser après coup) ----
   function add(uid, period, kind, ref, pts, label, voieId, sessionId, created) {
@@ -46,7 +54,7 @@ module.exports = function (db, { GRADES }) {
     const isNew = !has("SELECT 1 FROM points WHERE user_id = ? AND period = ? AND kind = 'voie' AND ref = ?", uid, period, ref);
     const rel = db.prepare('SELECT num FROM relais WHERE id = ?').get(v.relais_id), tag = `${v.grade} · relais ${rel ? rel.num : '?'}`;
     const prior = db.prepare('SELECT COUNT(DISTINCT user_id) n FROM climbs WHERE voie_id = ? AND user_id != ?').get(v.id, uid).n;
-    const { pts } = valueInfo(v.grade, prior);
+    const { pts } = valueInfo(provisional(v), prior);
     const k = isNew ? ref : `${ref}:${day}`; // clé unique : une entrée par voie et par jour pour les voies refaites
     add(uid, period, isNew ? 'voie' : 'again', k, pts, `${isNew ? 'Voie' : 'Voie refaite'} ${tag}`, v.id, sessionId, created);
     if (status === 'avue' || status === 'flash') add(uid, period, isNew ? 'flash' : 'again_flash', k, Math.max(1, Math.round(pts * 0.2)), `Premier essai +20 % · ${tag}`, v.id, sessionId, created);
