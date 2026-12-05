@@ -93,6 +93,8 @@ CREATE TABLE IF NOT EXISTS notifications(
 CREATE INDEX IF NOT EXISTS idx_notif_actor ON notifications(actor_id, type, created_at);
 CREATE TABLE IF NOT EXISTS notif_reads(user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, last_id INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
+-- Tags d'une voie (prises de main, prises de pieds, physique, style de grimpe)
+CREATE TABLE IF NOT EXISTS voie_tags(voie_id INTEGER NOT NULL REFERENCES voies(id) ON DELETE CASCADE, tag TEXT NOT NULL, PRIMARY KEY(voie_id, tag));
 CREATE TABLE IF NOT EXISTS user_achievements(
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, key TEXT NOT NULL,
   unlocked_at TEXT NOT NULL, seen INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(user_id, key));
@@ -142,6 +144,14 @@ const COLORS = ['rouge', 'orange', 'jaune', 'vert', 'bleu', 'violet', 'rose', 'n
 const STATUSES = ['avue', 'flash', 'apres', 'travail', 'chute'];
 const RANK = { avue: 4, flash: 3, apres: 2, travail: 1, chute: 1 }; // à vue > flash > après travail > travail en cours
 const STYLES = ['tete', 'moulinette'];
+// Tags d'une voie : plusieurs choix possibles dans chaque catégorie. La liste est envoyée à l'appli (/api/topo) pour que les libellés restent au même endroit.
+const TAG_DEFS = [
+  { key: 'main', label: 'Tenue des prises de main', tags: [['reglette', 'Réglette'], ['bac', 'Bac'], ['slopper', 'Slopper'], ['doigts', 'Mono doigt / bi doigt'], ['pince', 'Pince'], ['volume', 'Volume']] },
+  { key: 'pieds', label: 'Tenue des prises de pieds', tags: [['petit_pied', 'Petit pied'], ['adherence', 'Adhérence'], ['crochet', 'Crochet talon / pointe']] },
+  { key: 'physique', label: 'Physique', tags: [['haut', 'Haut du corps'], ['bas', 'Bas du corps'], ['gainage', 'Gainage'], ['souplesse', 'Souplesse']] },
+  { key: 'grimpe', label: 'Style de grimpe', tags: [['placement', 'Placement'], ['devers', 'Dévers'], ['diedre', 'Dièdre'], ['dalle', 'Dalle']] }
+];
+const TAG_KEYS = TAG_DEFS.flatMap(c => c.tags.map(t => t[0]));
 const sr = x => ({ tete: 2, moulinette: 1 }[x] || 0); // à statut égal, l'en-tête est meilleure que la moulinette
 const DONE = ['avue', 'flash', 'apres'];
 const DONE_SQL = DONE.map(s => `'${s}'`).join(',');
@@ -345,9 +355,10 @@ app.get('/api/topo', auth, (req, res) => {
     const max = Math.max(...list.map(c => c.n));
     return list.filter(c => c.n === max).sort((a, b) => gi(a.grade) - gi(b.grade))[0].grade;
   };
-  const voies = {};
+  const voies = {}, tagsOf = {};
+  db.prepare('SELECT voie_id, tag FROM voie_tags').all().forEach(r => (tagsOf[r.voie_id] ||= []).push(r.tag));
   db.prepare('SELECT * FROM voies ORDER BY id').all().forEach(v => (voies[v.relais_id] ||= []).push({
-    id: v.id, color: v.color, grade: v.grade, name: v.name, setter: v.setter,
+    id: v.id, color: v.color, grade: v.grade, name: v.name, setter: v.setter, tags: (tagsOf[v.id] || []).sort((a, b) => TAG_KEYS.indexOf(a) - TAG_KEYS.indexOf(b)),
     pct: total ? Math.round((done[v.id] || 0) / total * 100) : 0,
     validations: vals[v.id] || 0, videos: vids[v.id] || 0, ...champ.valueInfo(v.grade === 'NC' ? lead(contests[v.id]) || 'NC' : v.grade, (clm[v.id] || 0) - (myDone.has(v.id) ? 1 : 0)), scored: scored.has(v.id), vme: myVals.has(v.id), contests: contests[v.id] || []
   }));
@@ -361,7 +372,7 @@ app.get('/api/topo', auth, (req, res) => {
   const sessStyle = {};
   if (s) for (const r of db.prepare('SELECT voie_id, style FROM ascents WHERE session_id = ? AND voie_id IS NOT NULL ORDER BY id').all(s.id)) { if (r.style) sessStyle[r.voie_id] = r.style; else delete sessStyle[r.voie_id]; }
   const sess = s ? Object.fromEntries(db.prepare('SELECT voie_id, status FROM ascents WHERE session_id = ? AND voie_id IS NOT NULL ORDER BY id').all(s.id).map(r => [r.voie_id, r.status])) : {}; // statuts de la session en cours
-  res.json({ relais, my, sess, myStyle, sessStyle, tries, unread: unreadCount(uid), ach: ach.unseen(uid), champ: champ.unseen(uid), session: s ? { id: s.id } : null, total, limits: { photo: MAX_PHOTO_MB, video: MAX_VIDEO_MB } });
+  res.json({ relais, my, sess, myStyle, sessStyle, tries, unread: unreadCount(uid), tagDefs: TAG_DEFS.map(c => ({ key: c.key, label: c.label, tags: c.tags.map(([k, l]) => ({ k, l })) })), ach: ach.unseen(uid), champ: champ.unseen(uid), session: s ? { id: s.id } : null, total, limits: { photo: MAX_PHOTO_MB, video: MAX_VIDEO_MB } });
 });
 
 app.post('/api/relais', auth, opener, (req, res) => {
@@ -398,7 +409,13 @@ app.delete('/api/relais/:id', auth, opener, (req, res) => { // supprime aussi la
 function cleanVoie(b) {
   const color = COLORS.includes(b.color) ? b.color : null, grade = (b.grade === 'NC' || GRADES.includes(b.grade)) ? b.grade : null; // « NC » = voie non cotée
   if (!color || !grade) return null;
-  return { color, grade, name: String(b.name || '').trim().slice(0, 40), setter: String(b.setter || '').trim().slice(0, 30) };
+  // tags : absents de la requête = on ne touche pas aux tags existants ; sinon liste remplacée (clés inconnues ignorées)
+  const tags = Array.isArray(b.tags) ? [...new Set(b.tags.filter(t => TAG_KEYS.includes(t)))] : undefined;
+  return { color, grade, name: String(b.name || '').trim().slice(0, 40), setter: String(b.setter || '').trim().slice(0, 30), tags };
+}
+function setTags(voieId, tags) {
+  db.prepare('DELETE FROM voie_tags WHERE voie_id = ?').run(voieId);
+  tags.forEach(t => db.prepare('INSERT INTO voie_tags(voie_id, tag) VALUES(?,?)').run(voieId, t));
 }
 app.post('/api/relais/:id/voies', auth, opener, (req, res) => {
   const c = cleanVoie(req.body);
@@ -407,6 +424,7 @@ app.post('/api/relais/:id/voies', auth, opener, (req, res) => {
   const id = db.prepare('INSERT INTO voies(relais_id, color, grade, name, setter, created_at) VALUES(?,?,?,?,?,?)')
     .run(req.params.id, c.color, c.grade, c.name, c.setter, now()).lastInsertRowid;
   syncOpening(id, c.setter);
+  setTags(id, c.tags || []);
   notifyMerged('voie_added', req.user.id, id, { grade: c.grade, color: c.color, name: c.name, rel: db.prepare('SELECT num FROM relais WHERE id = ?').get(req.params.id).num });
   res.json({ id });
 });
@@ -416,6 +434,7 @@ app.put('/api/voies/:id', auth, opener, (req, res) => {
   if (!c) return res.status(400).json({ error: 'Couleur ou cotation invalide' });
   db.transaction(() => {
     db.prepare('UPDATE voies SET color=?, grade=?, name=?, setter=? WHERE id=?').run(c.color, c.grade, c.name, c.setter, v.id);
+    if (c.tags !== undefined) setTags(v.id, c.tags);
     syncOpening(v.id, c.setter);
     if (c.grade !== v.grade) { // la cotation a changé : on repart de zéro côté validations / contestations (et votes d'une voie non cotée)
       db.prepare('DELETE FROM validations WHERE voie_id = ?').run(v.id);

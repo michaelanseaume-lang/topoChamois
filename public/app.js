@@ -306,9 +306,9 @@ function sheet() {
   const m = stOf(v.id), inSess = !!S.topo.session, best = S.topo.my[v.id], sty = styOf(v.id), bestSty = (S.topo.myStyle || {})[v.id];
   const rel = v.rel;
   const body = d
-    ? `<div class="sb"><h3>${d.id ? 'Modifier la voie' : 'Nouvelle voie'}</h3>${wheel(d.color)}<select id="egrade" aria-label="Cotation"><option value="NC" ${d.grade === 'NC' ? 'selected' : ''}>Non cotée (le club vote)</option>${GR.map(c => `<option ${c === d.grade ? 'selected' : ''}>${c}</option>`).join('')}</select><div class="row" style="margin-top:8px"><input type="text" id="ename" placeholder="Nom de la voie (facultatif)" maxlength="40" value="${e(d.name)}"><input type="text" id="esetter" placeholder="Ouvreur" maxlength="30" value="${e(d.setter)}"></div><div class="row" style="margin-top:10px"><button class="btn" data-act="saveedit">Enregistrer</button><button class="btn sec" data-act="canceledit">Annuler</button>${d.id ? `<button class="btn del" data-act="delvoie" style="margin-left:auto">Supprimer</button>` : ''}</div></div>`
+    ? `<div class="sb"><h3>${d.id ? 'Modifier la voie' : 'Nouvelle voie'}</h3>${wheel(d.color)}<select id="egrade" aria-label="Cotation"><option value="NC" ${d.grade === 'NC' ? 'selected' : ''}>Non cotée (le club vote)</option>${GR.map(c => `<option ${c === d.grade ? 'selected' : ''}>${c}</option>`).join('')}</select><div class="row" style="margin-top:8px"><input type="text" id="ename" placeholder="Nom de la voie (facultatif)" maxlength="40" value="${e(d.name)}"><input type="text" id="esetter" placeholder="Ouvreur" maxlength="30" value="${e(d.setter)}"></div>${tagsForm(d)}<div class="row" style="margin-top:10px"><button class="btn" data-act="saveedit">Enregistrer</button><button class="btn sec" data-act="canceledit">Annuler</button>${d.id ? `<button class="btn del" data-act="delvoie" style="margin-left:auto">Supprimer</button>` : ''}</div></div>`
     : `<div class="sb"><div class="row" style="align-items:center"><span class="mut" style="flex:1">Ouverte par <b style="color:var(--ink)">${e(v.setter || '—')}</b></span>${canEdit() ? `<button class="btn sec" data-act="edit">Modifier</button>` : ''}</div></div>
-  <div class="sb"><h3>${inSess ? 'Statut de cette session' : 'Mon meilleur statut'}</h3>${inSess && best ? `<p class="mut" style="margin:0 0 8px">Meilleur statut enregistré : <b style="color:var(--ink)">${lbl(best)}${bestSty ? ' (' + styShort[bestSty] + ')' : ''}</b>. Il ne baisse jamais, même après une chute.</p>` : ''}<div class="sts">${(inSess ? SST : ST).map(s => `<button class="chip ${m === s[0] ? 'on' : ''}" data-act="stat" data-v="${s[0]}">${s[1]}</button>`).join('')}</div>${m ? `<div class="sts" style="margin-top:8px;align-items:center" role="group" aria-label="Style de grimpe"><span class="mut">Style :</span>${STY.map(([k, l]) => `<button class="chip ${sty === k ? 'on' : ''}" data-act="style" data-v="${k}" aria-pressed="${sty === k}">${l}</button>`).join('')}</div>` : ''}${!inSess ? '<p class="mut" style="margin:8px 0 0">Démarrer une nouvelle session. <button class="chip" data-act="startsess">▶ démarrer une session</button></p>' : ''}${S.pendV.has(v.id) ? '<p class="mut" style="margin:8px 0 0">⏳ Enregistré sur le téléphone, en attente de synchronisation.</p>' : ''}${['travail', 'apres', 'chute'].includes(m) ? `<div class="row" style="align-items:center;margin-top:8px"><span class="mut" style="flex:1">Essais : <b style="color:var(--ink)">${S.topo.tries[v.id] || 0}</b></span><button class="chip" data-act="tries" data-v="-1" aria-label="Un essai de moins">−</button><button class="chip" data-act="tries" data-v="1">+1 essai</button></div>` : ''}${S.topo.session ? `<p class="mut" style="margin:8px 0 0">Session en cours : ce statut ne vaut que pour aujourd’hui.${DONE.includes(m) ? ` <button class="chip" data-act="repeat">+ Refaite pendant la session</button>` : ''}</p>` : ''}</div>
+  ${tagsBlock(v)}<div class="sb"><h3>${inSess ? 'Statut de cette session' : 'Mon meilleur statut'}</h3>${inSess && best ? `<p class="mut" style="margin:0 0 8px">Meilleur statut enregistré : <b style="color:var(--ink)">${lbl(best)}${bestSty ? ' (' + styShort[bestSty] + ')' : ''}</b>. Il ne baisse jamais, même après une chute.</p>` : ''}<div class="sts">${(inSess ? SST : ST).map(s => `<button class="chip ${m === s[0] ? 'on' : ''}" data-act="stat" data-v="${s[0]}">${s[1]}</button>`).join('')}</div>${m ? `<div class="sts" style="margin-top:8px;align-items:center" role="group" aria-label="Style de grimpe"><span class="mut">Style :</span>${STY.map(([k, l]) => `<button class="chip ${sty === k ? 'on' : ''}" data-act="style" data-v="${k}" aria-pressed="${sty === k}">${l}</button>`).join('')}</div>` : ''}${!inSess ? '<p class="mut" style="margin:8px 0 0">Démarrer une nouvelle session. <button class="chip" data-act="startsess">▶ démarrer une session</button></p>' : ''}${S.pendV.has(v.id) ? '<p class="mut" style="margin:8px 0 0">⏳ Enregistré sur le téléphone, en attente de synchronisation.</p>' : ''}${['travail', 'apres', 'chute'].includes(m) ? `<div class="row" style="align-items:center;margin-top:8px"><span class="mut" style="flex:1">Essais : <b style="color:var(--ink)">${S.topo.tries[v.id] || 0}</b></span><button class="chip" data-act="tries" data-v="-1" aria-label="Un essai de moins">−</button><button class="chip" data-act="tries" data-v="1">+1 essai</button></div>` : ''}${S.topo.session ? `<p class="mut" style="margin:8px 0 0">Session en cours : ce statut ne vaut que pour aujourd’hui.${DONE.includes(m) ? ` <button class="chip" data-act="repeat">+ Refaite pendant la session</button>` : ''}</p>` : ''}</div>
   <div class="sb"><h3>Réussite du club</h3><div class="meter"><i style="width:${v.pct}%"></i></div><span class="mut">${v.pct} % des grimpeurs ont réalisé cette voie</span></div>
   <div class="sb"><h3>Points du championnat</h3>${v.scored ? '<p class="mut" style="margin:0">Déjà marquée aujourd’hui ✓ — elle rapportera de nouveau des points dans une prochaine session (une fois par jour).</p>' : `<p style="margin:0"><b>${v.pts} pts</b> <span class="mut">· base ${v.base} × ${String(v.coef).replace('.', ',')} (${v.climbers} réussite${v.climbers > 1 ? 's' : ''}) · +20 % si réussie du premier coup · points à chaque nouvelle session</span></p>`}</div>
   ${v.grade === 'NC' ? votePanel(v) : `<div class="sb"><h3>Cotation</h3><button class="chip ${v.vme ? 'on' : ''}" data-act="valid">✓ Cotation validée · ${v.validations}</button></div>
@@ -536,6 +536,16 @@ async function goToVoie(vid, openSheet) { // affiche la voie dans le topo, avec 
   load().catch(er => console.warn(er));
 }
 
+// ---- Tags d'une voie ----
+function tagsForm(d) { // formulaire ouvreur : on coche autant de tags qu'on veut dans chaque catégorie
+  return S.topo.tagDefs.map(c => `<fieldset class="tagset"><legend>${e(c.label)}</legend><div class="sts">${c.tags.map(t => { const on = (d.tags || []).includes(t.k); return `<button type="button" class="chip ${on ? 'on' : ''}" data-act="tag" data-v="${t.k}" aria-pressed="${on}">${e(t.l)}</button>`; }).join('')}</div></fieldset>`).join('');
+}
+function tagsBlock(v) { // fiche de la voie : tags rangés par catégorie
+  const tags = v.tags || [];
+  if (!tags.length || !S.topo.tagDefs) return '';
+  return `<div class="sb"><h3>Caractéristiques</h3>${S.topo.tagDefs.map(c => { const mine = c.tags.filter(t => tags.includes(t.k)); return mine.length ? `<div style="margin-bottom:8px"><div class="mut">${e(c.label)}</div><div class="sts" style="margin-top:4px">${mine.map(t => `<span class="tag">${e(t.l)}</span>`).join('')}</div></div>` : ''; }).join('')}</div>`;
+}
+
 function votePanel(v) { // voie non cotée : chaque inscrit propose une cotation ; un clic sur « 6b : 3 votes » montre qui a voté 6b
   const list = [...v.contests].sort((a, b) => b.n - a.n || ci(a.grade) - ci(b.grade)), total = votesN(v);
   const lead = list.length ? list.filter(c => c.n === list[0].n).map(c => c.grade) : [];
@@ -661,12 +671,13 @@ document.addEventListener('click', async ev => {
     if (a === 'admin') { S.admin = !S.admin; S.draft = null; try { localStorage.setItem('ouvreur', S.admin ? '1' : '0'); } catch { } return render(); }
     if (a === 'open') { S.open = +v; S.draft = null; S.comments = []; S.videos = []; render(); return await refreshSheet(); }
     if (a === 'close') { S.open = null; S.draft = null; return render(); }
-    if (a === 'edit') { const c = findV(id); S.draft = { id: c.id, rel: c.rel, color: c.color, grade: c.grade, name: c.name, setter: c.setter }; return render(); }
+    if (a === 'edit') { const c = findV(id); S.draft = { id: c.id, rel: c.rel, color: c.color, grade: c.grade, name: c.name, setter: c.setter, tags: [...(c.tags || [])] }; return render(); }
     if (a === 'canceledit') { if (!S.draft.id) S.open = null; S.draft = null; return render(); }
+    if (a === 'tag') { syncDraft(); const t = S.draft.tags, i = t.indexOf(v); if (i >= 0) t.splice(i, 1); else t.push(v); return render(); } // coche / décoche un tag (plusieurs par catégorie)
     if (a === 'setc') { syncDraft(); S.draft.color = v; return render(); }
     if (a === 'saveedit') {
       syncDraft(); const d = S.draft;
-      const body = { color: d.color, grade: d.grade, name: d.name, setter: d.setter };
+      const body = { color: d.color, grade: d.grade, name: d.name, setter: d.setter, tags: d.tags };
       if (d.id) await api('PUT', `/api/voies/${d.id}`, body); else { await api('POST', `/api/relais/${d.relId}/voies`, body); S.open = null; }
       S.draft = null; return await load();
     }
@@ -681,7 +692,7 @@ document.addEventListener('click', async ev => {
     if (a === 'delrel') { if (!confirm('Supprimer ce relais, toutes ses voies, leurs vidéos et sa photo ?')) return; await api('DELETE', `/api/relais/${v}`); return await load(); }
     if (a === 'addvoie') {
       const r = S.topo.relais.find(x => x.id == v);
-      S.draft = { relId: r.id, rel: r.num, color: 'rouge', grade: '5a', name: '', setter: S.user.pseudo }; S.open = 0; S.comments = []; return render();
+      S.draft = { relId: r.id, rel: r.num, color: 'rouge', grade: '5a', name: '', setter: S.user.pseudo, tags: [] }; S.open = 0; S.comments = []; return render();
     }
     if (a === 'startsess') return await act({ type: 'session_start' });
     if (a === 'endsess') return await act({ type: 'session_end' });
