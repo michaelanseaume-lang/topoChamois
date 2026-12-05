@@ -124,7 +124,7 @@ module.exports = function (db, { GRADES, DONE_SQL, notifyMerged }) {
     const ins = db.prepare('INSERT OR IGNORE INTO user_achievements(user_id, key, unlocked_at) VALUES(?,?,?)'), t = new Date().toISOString();
     const won = D.filter(d => !have.has(d.key) && d.val(c) >= d.goal);
     won.forEach(d => ins.run(uid, d.key, t));
-    if (!silent && notifyMerged) won.forEach(d => notifyMerged('achievement', uid, null, { key: d.key, icon: d.icon, title: d.title })); // regroupés si plusieurs d'un coup
+    if (!silent && notifyMerged) won.forEach(d => notifyMerged('achievement', uid, null, { key: d.key, icon: d.icon, title: d.title }, 30, uid)); // notification privée (destinataire : le grimpeur lui-même), regroupée si plusieurs d'un coup
     return c;
   }
   function list(uid) {

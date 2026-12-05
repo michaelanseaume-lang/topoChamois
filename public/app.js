@@ -492,8 +492,8 @@ function notifText(n) {
     case 'grade_changed': if (d.from === 'NC') return `${who} a fixé la cotation de la voie ${dot(cur.color)} <span class="mut">relais ${cur.rel ?? '?'}</span> : <b>${e(d.to)}</b>`; return `${who} a changé la cotation de la voie ${dot(cur.color)} <span class="mut">relais ${cur.rel ?? '?'}</span> : <b>${e(d.from)}</b> → <b>${e(d.to)}</b>`;
     case 'trophy': { const m = MEDAL_TXT[d.medal] || ['🏆', '']; return `${who} a remporté la médaille ${m[1]} ${m[0]} du championnat de ${e(periodLabel(d.period))} <span class="mut">(${d.points} pts)</span>`; }
     case 'achievement': {
-      const items = d.items || [d], cnt = d.n || items.length;
-      return cnt === 1 ? `${who} a débloqué le succès ${items[0].icon} « ${e(items[0].title)} »` : `${who} a débloqué <b>${cnt} succès</b> <span class="mut">${items.slice(-4).map(x => e(x.title)).join(', ')}${cnt > 4 ? '…' : ''}</span>`;
+      const items = d.items || [d], cnt = d.n || items.length, you = n.mine ? 'Bravo ! Vous avez' : `${who} a`; // notification privée : c'est mon propre succès
+      return cnt === 1 ? `${you} débloqué le succès ${items[0].icon} « ${e(items[0].title)} »` : `${you} débloqué <b>${cnt} succès</b> <span class="mut">${items.slice(-4).map(x => e(x.title)).join(', ')}${cnt > 4 ? '…' : ''}</span>`;
     }
   }
   return who;
@@ -503,7 +503,7 @@ function notifPanel() {
   const row = n => {
     const inner = `<span class="nico" aria-hidden="true">${NOTIF_ICON[n.type] || '🔔'}</span><span class="nbody">${notifText(n)}<span class="ntime">${ago(n.created_at)}</span></span>`;
     const cls = `nitem${S.notifNew.has(n.id) ? ' new' : ''}`;
-    return n.voie || n.type === 'trophy' ? `<button class="${cls}" data-act="gotonotif" data-v="${n.id}">${inner}</button>` : `<div class="${cls}">${inner}</div>`;
+    return n.voie || n.type === 'trophy' || n.type === 'achievement' ? `<button class="${cls}" data-act="gotonotif" data-v="${n.id}">${inner}</button>` : `<div class="${cls}">${inner}</div>`;
   };
   return `<div class="ov nov" data-act="closenotif"><div class="notif" role="dialog" aria-label="Notifications"><div class="nhead"><h3>Notifications</h3><button class="chip" data-act="closenotif">Fermer</button></div>${S.offline ? '<p class="mut" style="margin:0;padding:8px 14px">📴 Hors ligne : dernière liste enregistrée sur le téléphone.</p>' : ''}${items === null ? '<p class="mut" style="padding:14px">Chargement…</p>' : items.length ? items.map(row).join('') : '<p class="mut" style="padding:14px">Rien de nouveau pour l’instant.</p>'}</div></div>`;
 }
@@ -628,6 +628,7 @@ document.addEventListener('click', async ev => {
     if (a === 'gotonotif') {
       const n = (S.notifItems || []).find(x => x.id === Number(v)); S.notifOpen = false; S.notifNew = new Set();
       if (!n) return render();
+      if (n.type === 'achievement') { S.tab = 'succes'; S.open = null; await hydrate(); render(); load().catch(er => console.warn(er)); return; }
       if (n.type === 'trophy') { S.tab = 'club'; S.clubTab = 'champ'; S.open = null; await hydrate(); render(); load().catch(er => console.warn(er)); return; }
       if (n.voie) return await goToVoie(n.voie.id, true);
       return render();

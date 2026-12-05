@@ -108,6 +108,9 @@ if (!db.prepare("SELECT 1 FROM pragma_table_info('statuses') WHERE name = 'tries
 // Style de grimpe d'une voie : en tête ou en moulinette (champ ajouté au meilleur statut et aux lignes de session)
 for (const t of ['statuses', 'ascents'])
   if (!db.prepare(`SELECT 1 FROM pragma_table_info('${t}') WHERE name = 'style'`).get()) db.exec(`ALTER TABLE ${t} ADD COLUMN style TEXT`);
+// Notifications privées (ex. succès gagné) : un seul destinataire. Les anciennes notifications de succès, visibles par tout le club, sont retirées.
+if (!db.prepare("SELECT 1 FROM pragma_table_info('notifications') WHERE name = 'target_id'").get()) db.exec('ALTER TABLE notifications ADD COLUMN target_id INTEGER REFERENCES users(id) ON DELETE CASCADE');
+db.prepare("DELETE FROM notifications WHERE type = 'achievement' AND target_id IS NULL").run();
 // Le statut « non réalisé » n'existe plus (une voie n'est pas réalisée par défaut) ; les essais passent dans leur propre table
 db.prepare('INSERT OR IGNORE INTO voie_tries(user_id, voie_id, n) SELECT user_id, voie_id, tries FROM statuses WHERE tries > 0').run();
 db.prepare("DELETE FROM statuses WHERE status = 'non'").run();
@@ -153,18 +156,20 @@ const wrap = fn => (req, res) => { try { fn(req, res); } catch (e) { if (e insta
 const stamp = at => { const t = Date.parse(at), n = Date.now(); return new Date(t && t <= n + 60000 && t >= n - 60 * 86400000 ? t : n).toISOString(); };
 // ---------- Notifications ----------
 function voieSnap(v) { const r = db.prepare('SELECT num FROM relais WHERE id = ?').get(v.relais_id); return { grade: v.grade, color: v.color, name: v.name, rel: r ? r.num : null }; }
-function notify(type, actorId, voieId, data) {
-  return db.prepare('INSERT INTO notifications(type, actor_id, voie_id, data, created_at) VALUES(?,?,?,?,?)').run(type, actorId, voieId || null, JSON.stringify(data), now()).lastInsertRowid;
+function notify(type, actorId, voieId, data, targetId) { // targetId : notification privée, visible par cette seule personne
+  return db.prepare('INSERT INTO notifications(type, actor_id, voie_id, data, created_at, target_id) VALUES(?,?,?,?,?,?)').run(type, actorId, voieId || null, JSON.stringify(data), now(), targetId || null).lastInsertRowid;
 }
 // Les actions rapprochées d'un même membre sont regroupées (renouvellement du mur : « 6 voies ajoutées » plutôt que 6 notifications)
-function notifyMerged(type, actorId, voieId, item, windowMin = 30) {
+function notifyMerged(type, actorId, voieId, item, windowMin = 30, targetId) {
   const old = db.prepare('SELECT id, data FROM notifications WHERE type = ? AND actor_id = ? AND created_at >= ? ORDER BY id DESC LIMIT 1').get(type, actorId, new Date(Date.now() - windowMin * 60000).toISOString());
   let data = { items: [item], n: 1 };
   if (old) { const d = JSON.parse(old.data); data = { items: [...d.items, item].slice(-12), n: (d.n || d.items.length) + 1 }; db.prepare('DELETE FROM notifications WHERE id = ?').run(old.id); } // la version regroupée repasse en « non lue »
-  return notify(type, actorId, data.n === 1 ? voieId : null, data);
+  return notify(type, actorId, data.n === 1 ? voieId : null, data, targetId);
 }
 const lastRead = uid => { const r = db.prepare('SELECT last_id FROM notif_reads WHERE user_id = ?').get(uid); return r ? r.last_id : db.prepare('SELECT COALESCE(MAX(id), 0) m FROM notifications').get().m; };
-const unreadCount = uid => db.prepare('SELECT COUNT(*) n FROM notifications WHERE id > ? AND (actor_id IS NULL OR actor_id != ?)').get(lastRead(uid), uid).n; // ses propres actions ne la notifient pas
+// Visible par un membre : les notifications du club faites par d'autres, et celles qui lui sont adressées en privé (ses propres actions ne le notifient pas)
+const VISIBLE = '((n.target_id IS NULL AND (n.actor_id IS NULL OR n.actor_id != @uid)) OR n.target_id = @uid)';
+const unreadCount = uid => db.prepare(`SELECT COUNT(*) n FROM notifications n WHERE n.id > @last AND ${VISIBLE}`).get({ last: lastRead(uid), uid }).n;
 const ach = require('./achievements')(db, { GRADES, DONE_SQL, notifyMerged });
 const champ = require('./championship')(db, { GRADES });
 champ.closeMonths();
@@ -670,10 +675,10 @@ app.get('/media/:file', auth, (req, res) => {
 // ---------- Notifications ----------
 app.get('/api/notifications', auth, (req, res) => {
   const uid = req.user.id, last = lastRead(uid);
-  const items = db.prepare(`SELECT n.id, n.type, n.data, n.created_at, n.voie_id, u.pseudo actor, v.grade vg, v.color vc, r.num vrel FROM notifications n
+  const items = db.prepare(`SELECT n.id, n.type, n.data, n.created_at, n.voie_id, u.pseudo actor, n.target_id, v.grade vg, v.color vc, r.num vrel FROM notifications n
     LEFT JOIN users u ON u.id = n.actor_id LEFT JOIN voies v ON v.id = n.voie_id LEFT JOIN relais r ON r.id = v.relais_id
-    WHERE n.actor_id IS NULL OR n.actor_id != ? ORDER BY n.id DESC LIMIT 50`).all(uid)
-    .map(x => ({ id: x.id, type: x.type, actor: x.actor, data: JSON.parse(x.data), created_at: x.created_at, unread: x.id > last,
+    WHERE ${VISIBLE} ORDER BY n.id DESC LIMIT 50`).all({ uid })
+    .map(x => ({ id: x.id, type: x.type, actor: x.actor, data: JSON.parse(x.data), created_at: x.created_at, unread: x.id > last, mine: x.target_id !== null, // mine : notification privée (ex. mon succès)
       voie: x.voie_id ? { id: x.voie_id, grade: x.vg, color: x.vc, rel: x.vrel } : null })); // voie vivante : on affiche ses données à jour
   res.json({ items, unread: unreadCount(uid) });
 });
