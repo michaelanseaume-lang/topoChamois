@@ -95,6 +95,9 @@ CREATE TABLE IF NOT EXISTS notif_reads(user_id INTEGER PRIMARY KEY REFERENCES us
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
 -- Tags d'une voie (prises de main, prises de pieds, physique, style de grimpe)
 CREATE TABLE IF NOT EXISTS voie_tags(voie_id INTEGER NOT NULL REFERENCES voies(id) ON DELETE CASCADE, tag TEXT NOT NULL, PRIMARY KEY(voie_id, tag));
+-- Première réalisation d'une voie par un membre (son tout premier statut) : elle limite les statuts possibles aux fois suivantes
+CREATE TABLE IF NOT EXISTS voie_first(user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, voie_id INTEGER NOT NULL REFERENCES voies(id) ON DELETE CASCADE,
+  status TEXT NOT NULL, session_id INTEGER REFERENCES sessions(id) ON DELETE SET NULL, created_at TEXT NOT NULL, PRIMARY KEY(user_id, voie_id));
 CREATE TABLE IF NOT EXISTS user_achievements(
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, key TEXT NOT NULL,
   unlocked_at TEXT NOT NULL, seen INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(user_id, key));
@@ -113,6 +116,14 @@ for (const t of ['statuses', 'ascents'])
 // Notifications privées (ex. succès gagné) : un seul destinataire. Les anciennes notifications de succès, visibles par tout le club, sont retirées.
 if (!db.prepare("SELECT 1 FROM pragma_table_info('notifications') WHERE name = 'target_id'").get()) db.exec('ALTER TABLE notifications ADD COLUMN target_id INTEGER REFERENCES users(id) ON DELETE CASCADE');
 db.prepare("DELETE FROM notifications WHERE type = 'achievement' AND target_id IS NULL").run();
+// Reprise de l'existant (une seule fois) : première réalisation = premier statut noté en session, à défaut le meilleur statut enregistré
+if (!db.prepare("SELECT 1 FROM meta WHERE key = 'first_init'").get()) {
+  db.prepare(`INSERT OR IGNORE INTO voie_first(user_id, voie_id, status, session_id, created_at)
+    SELECT a.user_id, a.voie_id, a.status, a.session_id, a.created_at FROM ascents a JOIN sessions s ON s.id = a.session_id
+    WHERE a.voie_id IS NOT NULL AND s.ended_at IS NOT NULL ORDER BY s.started_at, a.id`).run();
+  db.prepare("INSERT OR IGNORE INTO voie_first(user_id, voie_id, status, session_id, created_at) SELECT user_id, voie_id, status, NULL, updated_at FROM statuses WHERE status != 'non'").run();
+  db.prepare("INSERT INTO meta(key, value) VALUES('first_init', ?)").run(new Date().toISOString());
+}
 // Le statut « non réalisé » n'existe plus (une voie n'est pas réalisée par défaut) ; les essais passent dans leur propre table
 db.prepare('INSERT OR IGNORE INTO voie_tries(user_id, voie_id, n) SELECT user_id, voie_id, tries FROM statuses WHERE tries > 0').run();
 db.prepare("DELETE FROM statuses WHERE status = 'non'").run();
@@ -143,6 +154,13 @@ const COLORS = ['rouge', 'orange', 'jaune', 'vert', 'bleu', 'violet', 'rose', 'n
 // « chute » (sortie avec chute) n'existe que pendant une session ; à la fin de la session elle devient « travail en cours »
 const STATUSES = ['avue', 'flash', 'apres', 'travail', 'chute'];
 const RANK = { avue: 4, flash: 3, apres: 2, travail: 1, chute: 1 }; // à vue > flash > après travail > travail en cours
+// La toute première réalisation d'une voie compte : on ne peut pas ensuite la refaire « mieux ».
+//  - en session (voie déjà faite) : à vue grisé si le premier résultat était à vue ou flash ; à vue ET flash grisés si le premier résultat comportait une chute / un travail
+//  - en correction du meilleur statut (hors session) : on ne peut pas dépasser le premier résultat (flash => pas à vue ; chute / travail => ni à vue ni flash)
+const STATUS_LABEL = { avue: 'À vue', flash: 'Flash', apres: 'Après travail', travail: 'Travail en cours', chute: 'Sortie avec chute' };
+const blockedFor = (first, ctx) => !first ? [] : ctx === 'session' ? (first === 'avue' || first === 'flash' ? ['avue'] : ['avue', 'flash'])
+  : first === 'avue' ? [] : first === 'flash' ? ['avue'] : ['avue', 'flash'];
+const firstOf = (uid, vid) => (db.prepare('SELECT status FROM voie_first WHERE user_id = ? AND voie_id = ?').get(uid, vid) || {}).status;
 const STYLES = ['tete', 'moulinette'];
 // Tags d'une voie : plusieurs choix possibles dans chaque catégorie. La liste est envoyée à l'appli (/api/topo) pour que les libellés restent au même endroit.
 const TAG_DEFS = [
@@ -366,13 +384,14 @@ app.get('/api/topo', auth, (req, res) => {
     id: r.id, num: r.num, voies: voies[r.id] || [],
     photo: r.photo ? `/media/${r.photo}` : null, photo_mine: !!r.photo && r.photo_by === uid }));
   const my = Object.fromEntries(db.prepare('SELECT voie_id, status FROM statuses WHERE user_id = ?').all(uid).map(r => [r.voie_id, r.status])); // meilleur statut
+  const first = Object.fromEntries(db.prepare('SELECT voie_id, status FROM voie_first WHERE user_id = ?').all(uid).map(r => [r.voie_id, r.status])); // première réalisation de chaque voie
   const tries = Object.fromEntries(db.prepare('SELECT voie_id, n FROM voie_tries WHERE user_id = ?').all(uid).map(r => [r.voie_id, r.n]));
   const s = activeSession(uid);
   const myStyle = Object.fromEntries(db.prepare('SELECT voie_id, style FROM statuses WHERE user_id = ? AND style IS NOT NULL').all(uid).map(r => [r.voie_id, r.style]));
   const sessStyle = {};
   if (s) for (const r of db.prepare('SELECT voie_id, style FROM ascents WHERE session_id = ? AND voie_id IS NOT NULL ORDER BY id').all(s.id)) { if (r.style) sessStyle[r.voie_id] = r.style; else delete sessStyle[r.voie_id]; }
   const sess = s ? Object.fromEntries(db.prepare('SELECT voie_id, status FROM ascents WHERE session_id = ? AND voie_id IS NOT NULL ORDER BY id').all(s.id).map(r => [r.voie_id, r.status])) : {}; // statuts de la session en cours
-  res.json({ relais, my, sess, myStyle, sessStyle, tries, unread: unreadCount(uid), tagDefs: TAG_DEFS.map(c => ({ key: c.key, label: c.label, tags: c.tags.map(([k, l]) => ({ k, l })) })), ach: ach.unseen(uid), champ: champ.unseen(uid), session: s ? { id: s.id } : null, total, limits: { photo: MAX_PHOTO_MB, video: MAX_VIDEO_MB } });
+  res.json({ relais, my, first, sess, myStyle, sessStyle, tries, unread: unreadCount(uid), tagDefs: TAG_DEFS.map(c => ({ key: c.key, label: c.label, tags: c.tags.map(([k, l]) => ({ k, l })) })), ach: ach.unseen(uid), champ: champ.unseen(uid), session: s ? { id: s.id } : null, total, limits: { photo: MAX_PHOTO_MB, video: MAX_VIDEO_MB } });
 });
 
 app.post('/api/relais', auth, opener, (req, res) => {
@@ -487,19 +506,22 @@ function sessionStatus(uid, v, s, st, at) {
 const doStatus = db.transaction((uid, voieId, st, at) => {
   const v = getVoie(voieId), s = activeSession(uid);
   need(!st || STATUSES.includes(st), 'Statut invalide');
+  if (st) { const f = firstOf(uid, v.id); need(!blockedFor(f, s ? 'session' : 'best').includes(st), `« ${STATUS_LABEL[st]} » est impossible : la première réalisation de cette voie compte (« ${STATUS_LABEL[f]} »)`); }
   if (s) return sessionStatus(uid, v, s, st || null, at);
   // Hors session : correction directe du meilleur statut (la « sortie avec chute » ne se note que pendant une session)
   need(st !== 'chute', 'La « sortie avec chute » se note pendant une session');
   const prev = (db.prepare('SELECT status FROM statuses WHERE user_id = ? AND voie_id = ?').get(uid, v.id) || {}).status;
   if (!st) {
     db.prepare('DELETE FROM statuses WHERE user_id = ? AND voie_id = ?').run(uid, v.id);
+    db.prepare('DELETE FROM voie_first WHERE user_id = ? AND voie_id = ?').run(uid, v.id); // on retire tout : la voie redevient « jamais faite »
     return syncClimb(uid, v, prev, null, at);
   }
   db.prepare(`INSERT INTO statuses(user_id, voie_id, status, updated_at, worked_at) VALUES(?,?,?,?,?)
     ON CONFLICT(user_id, voie_id) DO UPDATE SET status = excluded.status, updated_at = excluded.updated_at,
       worked_at = COALESCE(statuses.worked_at, excluded.worked_at)`).run(uid, v.id, st, at, st === 'travail' ? at : null);
   syncClimb(uid, v, prev, st, at);
-  if (isDone(st) && !isDone(prev)) champ.scoreClimb(uid, v, st, null, at);
+  db.prepare('INSERT OR IGNORE INTO voie_first(user_id, voie_id, status, session_id, created_at) VALUES(?,?,?,NULL,?)').run(uid, v.id, st, at);
+  // Hors session : aucun point de championnat (les points ne s'obtiennent que pendant une session ouverte)
 });
 const doTries = db.transaction((uid, voieId, tries) => { // compteur d'essais (cumulé sur toutes les sessions)
   const v = getVoie(voieId), n = Math.max(0, Math.min(99, parseInt(tries, 10) || 0));
@@ -575,6 +597,9 @@ const doSessionEnd = db.transaction((uid, at) => {
       if (m === 'travail') db.prepare('UPDATE statuses SET worked_at = COALESCE(worked_at, ?) WHERE user_id = ? AND voie_id = ?').run(at, uid, vid);
     }
   }
+  const firsts = new Map(); // premier statut noté pour chaque voie dans cette session
+  for (const r of rows) if (!firsts.has(r.voie_id)) firsts.set(r.voie_id, r.status);
+  for (const [vid, st] of firsts) db.prepare('INSERT OR IGNORE INTO voie_first(user_id, voie_id, status, session_id, created_at) VALUES(?,?,?,?,?)').run(uid, vid, st, s.id, at);
   db.prepare('UPDATE sessions SET ended_at = ? WHERE id = ?').run(at, s.id);
 });
 const ok = (res) => res.json({ ok: true });
@@ -640,7 +665,14 @@ app.delete('/api/comments/:id', auth, (req, res) => { // l'auteur supprime le si
   res.json({ ok: true });
 });
 app.delete('/api/sessions/:id', auth, (req, res) => { // supprime la session et ses ascensions (les statuts des voies restent)
-  db.prepare('DELETE FROM sessions WHERE id = ? AND user_id = ?').run(req.params.id, req.user.id);
+  const uid = req.user.id, sid = Number(req.params.id);
+  const voies = db.prepare('SELECT DISTINCT voie_id FROM ascents WHERE session_id = ? AND user_id = ? AND voie_id IS NOT NULL').all(sid, uid).map(r => r.voie_id);
+  db.prepare('DELETE FROM voie_first WHERE session_id = ? AND user_id = ?').run(sid, uid);
+  db.prepare('DELETE FROM sessions WHERE id = ? AND user_id = ?').run(sid, uid);
+  for (const vid of voies) { // la « première réalisation » repasse sur la plus ancienne session restante (ou disparaît)
+    const row = db.prepare('SELECT a.status, a.session_id FROM ascents a JOIN sessions s ON s.id = a.session_id WHERE a.user_id = ? AND a.voie_id = ? AND s.ended_at IS NOT NULL ORDER BY s.started_at, a.id LIMIT 1').get(uid, vid);
+    if (row) db.prepare('INSERT OR IGNORE INTO voie_first(user_id, voie_id, status, session_id, created_at) VALUES(?,?,?,?,?)').run(uid, vid, row.status, row.session_id, now());
+  }
   res.json({ ok: true });
 });
 
