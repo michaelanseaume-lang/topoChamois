@@ -739,6 +739,37 @@ app.post('/api/notifications/read', auth, (req, res) => {
   res.json({ ok: true });
 });
 
+// ---------- Administration : message à tous les inscrits, effacement des voies ----------
+app.post('/api/announce', auth, admin, wrap((req, res) => { // le message arrive dans les notifications de tous les autres membres
+  const text = String(req.body.text || '').trim().slice(0, 500);
+  need(text, 'Message vide');
+  notify('message', req.user.id, null, { text });
+  res.json({ ok: true, recipients: db.prepare('SELECT COUNT(*) n FROM users WHERE id != ?').get(req.user.id).n });
+}));
+// Effacer toutes les voies d'un coup (renouvellement du mur). Les relais et leur numérotation restent ; l'historique des réussites, les points, succès et médailles sont conservés.
+app.delete('/api/voies', auth, admin, async (req, res) => {
+  try {
+    if (req.body.confirm !== 'EFFACER') return res.status(400).json({ error: 'Confirmation manquante : tapez EFFACER' });
+    const n = db.prepare('SELECT COUNT(*) n FROM voies').get().n;
+    if (!n) return res.json({ ok: true, deleted: 0 });
+    // copie de sécurité de la base juste avant l'effacement (non comptée dans la rotation des sauvegardes quotidiennes)
+    fs.mkdirSync(BACKUP_DIR, { recursive: true });
+    const dest = path.join(BACKUP_DIR, `topo-avant-effacement-${now().replace(/[:.]/g, '-')}.db`);
+    await db.backup(dest + '.tmp');
+    const copy = new Database(dest + '.tmp'); copy.pragma('journal_mode = DELETE'); copy.close();
+    fs.renameSync(dest + '.tmp', dest);
+    const files = [...db.prepare('SELECT file FROM videos').all().map(r => r.file), ...db.prepare('SELECT photo FROM relais WHERE photo IS NOT NULL').all().map(r => r.photo)];
+    db.transaction(() => {
+      db.prepare('DELETE FROM voies').run(); // statuts, votes, commentaires, vidéos, tags… partent avec (ON DELETE CASCADE)
+      db.prepare('UPDATE relais SET photo = NULL, photo_by = NULL').run(); // règle habituelle : la photo d'un relais disparaît quand ses voies sont supprimées
+      notify('voies_cleared', req.user.id, null, { n });
+    })();
+    rmFiles(files);
+    console.log(`Toutes les voies effacées (${n}) par ${req.user.pseudo} — copie : ${dest}`);
+    res.json({ ok: true, deleted: n });
+  } catch (e) { console.error(e); res.status(500).json({ error: 'Effacement impossible' }); }
+});
+
 // ---------- Championnat mensuel ----------
 app.get('/api/championship', auth, (req, res) => res.json(champ.championship(req.user.id)));
 app.get('/api/hall', auth, (_req, res) => res.json({ records: champ.hall() }));

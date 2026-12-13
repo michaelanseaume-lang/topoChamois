@@ -12,7 +12,7 @@ const styShort = { tete: 'tête', moulinette: 'moulinette' };
 const SRANK = { tete: 2, moulinette: 1 }; // à statut égal, l'en-tête passe avant la moulinette
 const DONE = ['avue', 'flash', 'apres'];
 const ROLES = [['user', 'Grimpeur'], ['opener', 'Ouvreur'], ['admin', 'Admin']];
-const S = { bubble: null, notifOpen: false, notifItems: null, notifNew: new Set(), relEdit: null, focus: null, sector: 'all', map: null, monthOpen: {}, offline: false, pending: 0, pendV: new Set(), missing: false, user: null, tab: 'topo', open: null, draft: null, admin: false, auth: 'in', err: '', topo: null, profile: null, club: null, members: null, comments: [], videos: [], zoom: null, ach: null, newAch: null, clubTab: 'champ', fl: [], champ: null, hall: null, newChamp: null };
+const S = { trainAsk: false, trainOpen: false, clearOpen: false, bubble: null, notifOpen: false, notifItems: null, notifNew: new Set(), relEdit: null, focus: null, sector: 'all', map: null, monthOpen: {}, offline: false, pending: 0, pendV: new Set(), missing: false, user: null, tab: 'topo', open: null, draft: null, admin: false, auth: 'in', err: '', topo: null, profile: null, club: null, members: null, comments: [], videos: [], zoom: null, ach: null, newAch: null, clubTab: 'champ', fl: [], champ: null, hall: null, newChamp: null };
 
 const e = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const ci = g => GR.indexOf(g);
@@ -248,7 +248,7 @@ function photoBlock(r) {
 function sessionBar() {
   const t = S.topo;
   return t.session
-    ? `<div class="sessbar on"><span>🧗 <b>Session en cours</b> · ${Object.keys(t.sess).length} voie(s) notée(s) · statuts remis à zéro</span><button class="chip" data-act="endsess">Terminer</button></div>`
+    ? `<div class="sessbar on"><span>🧗 <b>Session en cours</b> · ${Object.keys(t.sess).length} voie(s) notée(s) · statuts remis à zéro</span><span><button class="chip" data-act="train">💡 Séance suggérée</button> <button class="chip" data-act="endsess">Terminer</button></span></div>`
     : `<div class="sessbar"><span class="mut">Démarrer une nouvelle session</span><button class="chip" data-act="startsess">▶ Démarrer une session</button></div>`;
 }
 
@@ -299,7 +299,7 @@ function topo() {
   const inSector = r => sel === 'all' || (typeof sel === 'number' && sectorOf(r.num) === sel); // par défaut (aucun secteur choisi), aucun relais n'est affiché
   const rs = S.topo.relais.filter(inSector).map(r => ({ ...r, voies: lv.length ? r.voies.filter(v => lv.includes(lvlOf(v.grade))) : r.voies })).filter(r => !lv.length || r.voies.length);
   const emptyMsg = !S.topo.relais.length ? 'Le mur est vide.' + (isOpener() ? ' Activez le mode ouvreur pour ajouter un relais.' : '') : !S.topo.relais.some(inSector) ? 'Aucun relais dans ce secteur pour le moment.' : 'Aucune voie dans ces niveaux.';
-  return `${sessionBar()}${mapBox()}<div class="bar" role="group" aria-label="Filtrer par niveau"><button class="chip ${lv.length ? '' : 'on'}" data-act="fl" data-v="">Tous</button>${['4', '5', '6', '7', '8', 'NC'].map(n => `<button class="chip ${lv.includes(n) ? 'on' : ''}" data-act="fl" data-v="${n}" aria-pressed="${lv.includes(n)}">${n}</button>`).join('')}${canEdit() ? `<button class="btn" style="margin-left:auto" data-act="addrel">+ Relais</button>` : ''}</div>
+  return `${sessionBar()}${mapBox()}<div class="bar" role="group" aria-label="Filtrer par niveau"><button class="chip ${lv.length ? '' : 'on'}" data-act="fl" data-v="">Tous</button>${['4', '5', '6', '7', '8', 'NC'].map(n => `<button class="chip ${lv.includes(n) ? 'on' : ''}" data-act="fl" data-v="${n}" aria-pressed="${lv.includes(n)}">${n}</button>`).join('')}${canEdit() ? `<button class="btn" style="margin-left:auto" data-act="addrel">+ Relais</button>${S.user.role === 'admin' ? `<button class="btn del" data-act="clearall">🗑️ Effacer toutes les voies</button>` : ''}` : ''}</div>
   ${sectorTitle()}<div class="grid">${rs.map(r => `<section class="rel"><header><h3>Relais ${r.num}</h3>${canEdit() ? `<button class="chip" data-act="editrel" data-v="${r.id}" data-n="${r.num}" aria-label="Modifier le numéro du relais ${r.num}">✏️ N°</button><button class="btn del" style="padding:4px 10px;font-size:12px" data-act="delrel" data-v="${r.id}">Supprimer</button>` : ''}</header>${photoBlock(r)}${r.voies.map(voieRow).join('') || '<p class="mut" style="padding:0 14px">Aucune voie.</p>'}${canEdit() ? `<button class="add" data-act="addvoie" data-v="${r.id}">+ Ajouter une voie</button>` : ''}</section>`).join('')}</div>${rs.length || sel === null ? '' : `<p class="mut">${emptyMsg}</p>`}`;
 }
 
@@ -383,6 +383,7 @@ function profilView() {
   const ch = S.profile.champ;
   return `<div class="stat"><div><b>${ch.points}</b>points ce mois-ci</div><div><b>🥇${ch.medals.gold} 🥈${ch.medals.silver} 🥉${ch.medals.bronze}</b>palmarès</div></div>
   <div class="stat"><div><b>${s.asc}</b>ascensions en session</div><div><b>${s.done}</b>voies réussies</div><div><b>${s.best || '—'}</b>plus haute cotation</div></div>
+  ${skillsBox()}
   <div class="box"><h3 style="margin-bottom:10px">Mes statuts</h3>${ST.map(x => `<div class="mut" style="display:flex;justify-content:space-between"><span>${x[1]}</span><b style="color:var(--ink)">${s.counts[x[0]]}</b></div><div class="meter"><i style="width:${s.counts[x[0]] / tot * 100}%"></i></div>`).join('')}</div>
   <div class="box"><h3 style="margin-bottom:10px">Voies les plus répétées</h3>${s.top.map(t => `<div class="v" style="border:0;padding:6px 0;cursor:default"><span class="dot" style="background:${COL[t.color]}"></span><b>${t.grade}</b><span class="n">Relais ${t.rel}</span><b>${t.n}×</b></div>`).join('') || '<p class="mut" style="margin:0">Pas encore d’ascension enregistrée en session.</p>'}</div>
   ${pseudoBox()}
@@ -399,6 +400,7 @@ function statsView() {
   const li = (arr, f) => arr.slice(0, 8).map((u, i) => `<div class="v" style="border:0;padding:7px 0;cursor:default${u.id === S.user.id ? ';font-weight:700' : ''}"><b style="min-width:26px;color:var(--mut)">${i + 1}</b><span class="n" style="color:var(--ink)">${e(u.pseudo)}</span><b>${f(u)}</b></div>`).join('');
   return `<div class="stat"><div><b>${us.length}</b>grimpeurs inscrits</div><div><b>${c.voies}</b>voies ouvertes</div><div><b>${c.avg}%</b>réussite moyenne</div></div>
   <div class="grid"><div class="box"><h3 style="margin-bottom:8px">Plus hautes cotations</h3>${li(byCot, u => u.best || '—')}</div><div class="box"><h3 style="margin-bottom:8px">Plus assidus</h3>${li(byAsc, u => u.asc + ' asc.')}</div><div class="box"><h3 style="margin-bottom:8px">Chasseurs de succès</h3>${li(byAch, u => u.ach + ' 🏆')}</div><div class="box"><h3 style="margin-bottom:8px">Voies les plus dures</h3>${c.hard.map(v => `<div class="v" style="border:0;padding:7px 0;cursor:default"><span class="dot" style="background:${COL[v.color]}"></span><b>${v.grade}</b><span class="n">Relais ${v.rel}</span><span class="mut">${v.pct}%</span></div>`).join('') || '<p class="mut" style="margin:0">Aucune voie.</p>'}</div></div>
+  ${S.members ? `<div class="box"><h3 style="margin-bottom:8px">📢 Message à tous les inscrits</h3><p class="mut" style="margin-top:0">Il apparaît dans les notifications de chaque membre (${S.members.length - 1} destinataire${S.members.length > 2 ? 's' : ''}).</p><textarea id="annText" rows="3" maxlength="500" placeholder="Votre message (500 caractères maximum)" aria-label="Message"></textarea><button class="btn" style="margin-top:8px" data-act="announce">Envoyer à tous</button></div>` : ''}
   ${S.members ? `<div class="box"><h3 style="margin-bottom:8px">Membres (administration)</h3>${S.members.map(m => `<div class="row" style="align-items:center;margin-bottom:6px"><span style="flex:1">${e(m.pseudo)}</span><select data-role="${m.id}" style="width:auto">${ROLES.map(r => `<option value="${r[0]}" ${m.role === r[0] ? 'selected' : ''}>${r[1]}</option>`).join('')}</select></div>`).join('')}</div>` : ''}`;
 }
 
@@ -468,7 +470,7 @@ function setBadge(n) { // met à jour la pastille sans refaire toute la page (on
   if (n > 0) { const sp = document.createElement('span'); sp.className = 'badge'; sp.textContent = n > 9 ? '9+' : String(n); b.appendChild(sp); }
   b.setAttribute('aria-label', unreadLabel());
 }
-const NOTIF_ICON = { voie_added: '➕', voie_deleted: '🗑️', comment: '💬', video: '🎬', contest: '⚖️', grade_changed: '🔁', trophy: '🏆', achievement: '🏅' };
+const NOTIF_ICON = { message: '📢', voies_cleared: '🧹', voie_added: '➕', voie_deleted: '🗑️', comment: '💬', video: '🎬', contest: '⚖️', grade_changed: '🔁', trophy: '🏆', achievement: '🏅' };
 const MEDAL_TXT = { gold: ['🥇', 'd’or'], silver: ['🥈', 'd’argent'], bronze: ['🥉', 'de bronze'] };
 function ago(iso) {
   const s = (Date.now() - Date.parse(iso)) / 1000;
@@ -495,6 +497,8 @@ function notifText(n) {
     case 'contest': return `${who} conteste la cotation de la voie ${vd(cur)} et propose <b>${e(d.proposed)}</b>`;
     case 'grade_changed': if (d.from === 'NC') return `${who} a fixé la cotation de la voie ${dot(cur.color)} <span class="mut">relais ${cur.rel ?? '?'}</span> : <b>${e(d.to)}</b>`; return `${who} a changé la cotation de la voie ${dot(cur.color)} <span class="mut">relais ${cur.rel ?? '?'}</span> : <b>${e(d.from)}</b> → <b>${e(d.to)}</b>`;
     case 'trophy': { const m = MEDAL_TXT[d.medal] || ['🏆', '']; return `${who} a remporté la médaille ${m[1]} ${m[0]} du championnat de ${e(periodLabel(d.period))} <span class="mut">(${d.points} pts)</span>`; }
+    case 'message': return `${who} : <span class="msg">${e(d.text)}</span>`;
+    case 'voies_cleared': return `${who} a effacé <b>toutes les voies</b> du mur (${d.n}) : de nouvelles voies arrivent.`;
     case 'achievement': {
       const items = d.items || [d], cnt = d.n || items.length, you = n.mine ? 'Bravo ! Vous avez' : `${who} a`; // notification privée : c'est mon propre succès
       return cnt === 1 ? `${you} débloqué le succès ${items[0].icon} « ${e(items[0].title)} »` : `${you} débloqué <b>${cnt} succès</b> <span class="mut">${items.slice(-4).map(x => e(x.title)).join(', ')}${cnt > 4 ? '…' : ''}</span>`;
@@ -550,6 +554,43 @@ function tagsBlock(v) { // fiche de la voie : tags rangés par catégorie
   return `<div class="sb"><h3>Caractéristiques</h3>${S.topo.tagDefs.map(c => { const mine = c.tags.filter(t => tags.includes(t.k)); return mine.length ? `<div style="margin-bottom:8px"><div class="mut">${e(c.label)}</div><div class="sts" style="margin-top:4px">${mine.map(t => `<span class="tag">${e(t.l)}</span>`).join('')}</div></div>` : ''; }).join('')}</div>`;
 }
 
+// ---- Forces et faiblesses (profil) ----
+function skillsBox() {
+  if (!S.topo || !S.topo.tagDefs || typeof Coach === 'undefined') return '';
+  const sk = Coach.skills(S.topo, S.profile);
+  const tone = s => s >= 65 ? 'strong' : s >= 45 ? 'mid' : 'weak', word = s => s >= 65 ? 'À l’aise' : s >= 45 ? 'Correct' : 'À travailler';
+  if (!sk.enough) return `<div class="box"><h3 style="margin-bottom:8px">Forces et faiblesses</h3><p class="mut" style="margin:0">Pas encore assez de données : il faut avoir noté au moins 5 voies qui ont des caractéristiques (dalle, dévers, réglette…). Cochez vos voies pendant vos sessions et revenez ici.</p></div>`;
+  const duel = d => {
+    const a = d.a.score, b = d.b.score, ok = a !== null && b !== null, pa = ok ? Math.round(a / Math.max(1, a + b) * 100) : 50, pas = n => `${n} passage${n > 1 ? 's' : ''}`;
+    return `<div class="duel"><h4>${e(d.title)}</h4><div class="dl"><span class="${d.winner === 'a' ? 'win' : ''}"><b>${e(d.a.label)}</b> ${a === null ? '—' : a + ' %'}</span><span class="${d.winner === 'b' ? 'win' : ''}">${b === null ? '—' : b + ' %'} <b>${e(d.b.label)}</b></span></div><div class="dbar" role="img" aria-label="${e(d.verdict)}">${ok ? `<i class="a" style="width:${pa}%"></i><i class="b" style="width:${100 - pa}%"></i>` : '<i class="na" style="width:100%"></i>'}</div><p class="mut" style="margin:6px 0 0">${e(d.verdict)} <span>(${pas(d.a.passages)} d’un côté, ${pas(d.b.passages)} de l’autre)</span></p></div>`;
+  };
+  const cats = [...new Set(sk.tags.map(t => t.cat))].map(c => sk.tags.filter(t => t.cat === c));
+  const names = l => l.map(t => `<b>${e(t.label)}</b> (${t.score} %)`).join(', ');
+  return `<div class="box"><h3 style="margin-bottom:10px">Forces et faiblesses</h3>${sk.duels.map(duel).join('')}
+    <div class="sksum">${sk.strengths.length ? `<p>💪 <b>Points forts</b> : ${names(sk.strengths)}</p>` : ''}${sk.weaknesses.length ? `<p>🎯 <b>À travailler</b> : ${names(sk.weaknesses)}</p>` : '<p>🎯 Aucune faiblesse marquée pour l’instant.</p>'}${sk.unexplored.length ? `<p>🧭 <b>À explorer</b> : ${sk.unexplored.map(t => e(t.label)).join(', ')} <span class="mut">(moins de 3 voies tentées)</span></p>` : ''}</div>
+    ${cats.map(list => `<div class="skcat"><div class="mut">${e(list[0].catLabel)}</div>${list.map(t => `<div class="sk"><span class="skl">${e(t.label)}</span><span class="skb">${t.score === null ? '' : `<i class="${tone(t.score)}" style="width:${t.score}%"></i>`}</span><span class="skv">${t.score === null ? `<span class="mut">${t.n} voie${t.n > 1 ? 's' : ''} tentée${t.n > 1 ? 's' : ''} sur ${t.wall}</span>` : `<b>${t.score} %</b> <span class="mut">${word(t.score)} · ${t.n} voies${t.ratio >= 1.3 ? ' · ❤ souvent choisi' : t.ratio !== null && t.ratio <= 0.7 ? ' · 💤 rarement choisi' : ''}</span>`}</span></div>`).join('')}</div>`).join('')}
+    <p class="mut" style="margin:12px 0 0">Aisance = vos résultats sur les voies tentées (à vue > flash > après travail > travail en cours), avec plus de poids pour les voies plus dures que votre niveau moyen. Une caractéristique est jugée à partir de 3 voies tentées.</p></div>`;
+}
+
+// ---- Séance suggérée (facultative) ----
+const trainingPlan = () => Coach.training(S.topo, { seed: Coach.hash(`${S.user.id}-${new Date().toISOString().slice(0, 10)}`), skills: Coach.skills(S.topo, S.profile) });
+function trainRow(x) {
+  const v = x.v;
+  return `<button class="v" data-act="gototrain" data-v="${v.id}"><span class="dot" style="background:${COL[v.color]}"></span><b>${v.grade}</b><span class="n" style="white-space:normal">${e(v.name || v.color)} <span class="mut">· relais ${v.rel}</span><br><span class="mut">${e(x.reason)}</span></span></button>`;
+}
+function trainPanel() {
+  const p = trainingPlan();
+  const sec = (icon, title, sub, list) => `<div class="sb"><h3>${icon} ${title}</h3><p class="mut" style="margin:0 0 6px">${sub}</p>${list.length ? list.map(trainRow).join('') : '<p class="mut" style="margin:0">Rien à proposer pour le moment.</p>'}</div>`;
+  return `<div class="ov" style="z-index:11;align-items:center" data-act="trainclose"><div class="sheet" role="dialog" aria-label="Séance suggérée"><div class="sh" style="background:var(--ink);color:var(--bg)"><div style="flex:1"><h2 style="font-size:24px">Séance suggérée</h2><div>Facultative : ce n’est qu’une idée, grimpez comme vous voulez.</div></div><button class="pill" style="color:inherit;border-color:currentColor" data-act="trainclose">Fermer</button></div>${p.note ? `<div class="sb"><p class="mut" style="margin:0">${e(p.note)}</p></div>` : ''}${sec('🔥', 'Échauffement', '3 voies que vous maîtrisez, de la plus facile à la plus dure.', p.warmup)}${sec('🎯', 'Voies de travail', '1 à 2 voies pour progresser : un projet en cours, ou une nouvelle voie à votre portée.', p.work)}${sec('😌', 'Renforcement des acquis (détente)', 'Facultatif, selon votre énergie : des voies déjà réussies, entre votre échauffement et vos voies de travail.', p.reinforce)}</div></div>`;
+}
+function trainAsk() {
+  return `<div class="ov" style="z-index:11;align-items:center" data-act="trainno"><div class="sheet pop" role="dialog" aria-label="Séance suggérée"><h2>🏁 Session démarrée</h2><p class="mut">Envie d’une séance suggérée ? Échauffement, voies de travail et renforcement : c’est facultatif, vous pouvez aussi grimper librement.</p><button class="btn" style="width:100%" data-act="trainopen">Voir la séance suggérée</button><button class="btn sec" style="width:100%;margin-top:8px" data-act="trainno">Non merci, je grimpe librement</button></div></div>`;
+}
+function clearModal() {
+  const n = allV().length;
+  return `<div class="ov" style="z-index:12;align-items:center" data-act="closeclear"><div class="sheet pop" role="dialog" aria-label="Effacer toutes les voies"><h2 style="font-size:20px">🗑️ Effacer toutes les voies ?</h2><p class="mut">${n} voie${n > 1 ? 's seront supprimées' : ' sera supprimée'}, avec leurs statuts, commentaires, votes, tags et vidéos, ainsi que les photos des relais. Les relais et leur numérotation restent. L’historique des réussites, les points, les succès et les médailles sont conservés. Une copie de sécurité de la base est faite juste avant.</p><input type="text" id="clearconf" placeholder="Tapez EFFACER pour confirmer" autocomplete="off" aria-label="Confirmation"><div class="row" style="margin-top:14px"><button class="btn del" data-act="doclear">Tout effacer</button><button class="btn sec" data-act="closeclear">Annuler</button></div></div></div>`;
+}
+
 function votePanel(v) { // voie non cotée : chaque inscrit propose une cotation ; un clic sur « 6b : 3 votes » montre qui a voté 6b
   const list = [...v.contests].sort((a, b) => b.n - a.n || ci(a.grade) - ci(b.grade)), total = votesN(v);
   const lead = list.length ? list.filter(c => c.n === list[0].n).map(c => c.grade) : [];
@@ -572,7 +613,7 @@ function render() {
   const ready = S.topo && (S.tab === 'topo' || (S.tab === 'club' ? S.club && S.champ : S.tab === 'succes' ? S.ach : S.profile));
   a.innerHTML = `<header><h1>Topo</h1><button class="pill bell" data-act="notif" aria-haspopup="dialog" aria-label="${unreadLabel()}">🔔${unreadBadge()}</button><button class="pill" data-act="theme" aria-label="Changer de thème">${themeLabel()}</button>${isOpener() ? `<button class="pill ${S.admin ? 'on' : ''}" data-act="admin" aria-pressed="${S.admin}">Mode ouvreur</button>` : ''}<button class="pill" data-act="logout">${e(S.user.pseudo)} · Quitter</button></header>${netBar()}
   <nav>${[['topo', 'Topo'], ['session', 'Sessions'], ['profil', 'Profil'], ['club', 'Club'], ['succes', 'Succès']].map(t => `<button class="${S.tab === t[0] ? 'on' : ''}" data-act="tab" data-v="${t[0]}">${t[1]}</button>`).join('')}</nav>
-  <main>${ready ? views[S.tab]() : (S.missing ? '<p class="mut">Ces données ne sont pas encore enregistrées sur ce téléphone : ouvrez cet onglet une fois avec du réseau.</p>' : '<p class="mut">Chargement…</p>')}</main>${S.open !== null && ready ? sheet() : ''}${S.newAch ? achPopup() : ''}${S.newChamp ? champPopup() : ''}${S.relEdit ? relModal() : ''}${S.notifOpen ? notifPanel() : ''}${S.zoom ? `<div class="ov" data-act="unzoom" style="z-index:12"><img src="${S.zoom}" alt="" style="max-width:96%;max-height:92%;border-radius:10px"></div>` : ''}`;
+  <main>${ready ? views[S.tab]() : (S.missing ? '<p class="mut">Ces données ne sont pas encore enregistrées sur ce téléphone : ouvrez cet onglet une fois avec du réseau.</p>' : '<p class="mut">Chargement…</p>')}</main>${S.open !== null && ready ? sheet() : ''}${S.newAch ? achPopup() : ''}${S.newChamp ? champPopup() : ''}${S.relEdit ? relModal() : ''}${S.clearOpen ? clearModal() : ''}${S.trainAsk ? trainAsk() : ''}${S.trainOpen ? trainPanel() : ''}${S.notifOpen ? notifPanel() : ''}${S.zoom ? `<div class="ov" data-act="unzoom" style="z-index:12"><img src="${S.zoom}" alt="" style="max-width:96%;max-height:92%;border-radius:10px"></div>` : ''}`;
   if (keep.id) { const el = document.getElementById(keep.id); if (el) el.focus(); }
 }
 
@@ -585,7 +626,7 @@ function syncDraft() {
 document.addEventListener('click', async ev => {
   const t = ev.target.closest('[data-act]'); if (!t) return;
   const a = t.dataset.act, v = t.dataset.v, id = S.open;
-  if ((a === 'close' || a === 'closerel' || a === 'closenotif') && t.classList.contains('ov') && ev.target !== t) return; // un clic dans la fiche ne la ferme pas
+  if (['close', 'closerel', 'closenotif', 'closeclear', 'trainno', 'trainclose'].includes(a) && t.classList.contains('ov') && ev.target !== t) return; // un clic dans la fiche ne la ferme pas
   try {
     if (a === 'theme') {
       const n = themeNow() === 'dark' ? 'light' : 'dark';
@@ -647,6 +688,27 @@ document.addEventListener('click', async ev => {
       if (n.voie) return await goToVoie(n.voie.id, true);
       return render();
     }
+    if (a === 'trainopen') { S.trainAsk = false; S.trainOpen = true; return render(); }
+    if (a === 'trainno') { S.trainAsk = false; return render(); }
+    if (a === 'train') { S.trainOpen = true; return render(); }
+    if (a === 'trainclose') { S.trainOpen = false; return render(); }
+    if (a === 'gototrain') { S.trainOpen = false; return await goToVoie(Number(v), true); }
+    if (a === 'announce') {
+      const text = val('annText').trim();
+      if (!text) return alert('Écrivez un message.');
+      if (!confirm(`Envoyer ce message à ${S.members.length - 1} inscrit(s) ?`)) return;
+      const r = await api('POST', '/api/announce', { text });
+      const el = document.getElementById('annText'); if (el) el.value = '';
+      toast(`✓ Message envoyé à ${r.recipients} inscrit(s)`); setTimeout(() => toast(''), 3000); return;
+    }
+    if (a === 'clearall') { S.clearOpen = true; render(); const i = document.getElementById('clearconf'); if (i) i.focus(); return; }
+    if (a === 'closeclear') { S.clearOpen = false; return render(); }
+    if (a === 'doclear') {
+      if (val('clearconf').trim() !== 'EFFACER') return alert('Tapez EFFACER (en majuscules) pour confirmer.');
+      const r = await api('DELETE', '/api/voies', { confirm: 'EFFACER' });
+      S.clearOpen = false; S.open = null; S.draft = null;
+      toast(`✓ ${r.deleted} voie(s) effacée(s)`); setTimeout(() => toast(''), 3500); return await load();
+    }
     if (a === 'sector') { S.sector = v === 'all' ? (S.sector === 'all' ? null : 'all') : (S.sector === Number(v) ? null : Number(v)); return render(); } // re-cliquer sur le secteur choisi le masque de nouveau
     if (a === 'fl') { S.fl = v ? (S.fl.includes(v) ? S.fl.filter(x => x !== v) : [...S.fl, v]) : []; return render(); }
     if (a === 'clubtab') { S.clubTab = v; return render(); }
@@ -701,7 +763,7 @@ document.addEventListener('click', async ev => {
       const r = S.topo.relais.find(x => x.id == v);
       S.draft = { relId: r.id, rel: r.num, color: 'rouge', grade: '5a', name: '', setter: S.user.pseudo, tags: [] }; S.open = 0; S.comments = []; return render();
     }
-    if (a === 'startsess') return await act({ type: 'session_start' });
+    if (a === 'startsess') { await act({ type: 'session_start' }); S.trainAsk = true; return render(); } // propose (sans obliger) une séance suggérée
     if (a === 'endsess') return await act({ type: 'session_end' });
   } catch (er) { alert(er.message); }
 });
